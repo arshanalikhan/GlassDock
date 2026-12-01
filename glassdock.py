@@ -1,0 +1,3839 @@
+# -*- coding: utf-8 -*-
+"""
+GlassDock - a small, centred, glass taskbar for Windows 11.
+
+Everything lives in this one file. It uses only Python's standard library and
+DLLs that ship with Windows (user32, gdi32, gdiplus, dwmapi, shell32, ole32,
+wlanapi). Nothing is downloaded and nothing is installed.
+
+    pythonw glassdock.py            start (or restart) the dock
+    python  glassdock.py --quit     stop it and bring back the Windows taskbar
+    python  glassdock.py --restore  bring the taskbar back even if the dock crashed or was killed
+    python  glassdock.py --state    show what the running dock sees (apps, memory, status)
+    python  glassdock.py --dump     print what the dock detects, without starting it
+
+Settings are in %APPDATA%\\GlassDock\\config.json. Right-click an empty part of
+the dock to change them.
+"""
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+import uuid
+import winreg
+from ctypes import (POINTER, Structure, WINFUNCTYPE, byref, c_float, c_int, c_long,
+                    c_ubyte, c_uint, c_ulong, c_ushort, c_void_p, sizeof)
+
+APP = 'GlassDock'
+VERSION = '1.0'
+SCRIPT = os.path.abspath(__file__)
+APP_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), APP)
+CONFIG_PATH = os.path.join(APP_DIR, 'config.json')
+LOG_PATH = os.path.join(APP_DIR, 'glassdock.log')
+
+# =============================================================================
+#  Logging
+# =============================================================================
+
+os.makedirs(APP_DIR, exist_ok=True)
+try:
+    if os.path.getsize(LOG_PATH) > 512 * 1024:
+        os.remove(LOG_PATH)
+except OSError:
+    pass
+
+
+def log(*parts):
+    line = time.strftime('%Y-%m-%d %H:%M:%S ') + ' '.join(str(p) for p in parts)
+    try:
+        if sys.stdout is not None:
+            print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+    except Exception:
+        pass
+
+
+# =============================================================================
+#  Win32 plumbing
+# =============================================================================
+
+user32 = ctypes.WinDLL('user32', use_last_error=True)
+gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+shell32 = ctypes.WinDLL('shell32', use_last_error=True)
+ole32 = ctypes.WinDLL('ole32', use_last_error=True)
+dwmapi = ctypes.WinDLL('dwmapi')
+gdiplus = ctypes.WinDLL('gdiplus')
+try:
+    shcore = ctypes.WinDLL('shcore')
+except OSError:
+    shcore = None
+try:
+    uxtheme = ctypes.WinDLL('uxtheme')
+except OSError:
+    uxtheme = None
+try:
+    wlanapi = ctypes.WinDLL('wlanapi')
+except OSError:
+    wlanapi = None
+
+HWND = wt.HWND
+UINT = wt.UINT
+DWORD = wt.DWORD
+BOOL = wt.BOOL
+WPARAM = wt.WPARAM
+LPARAM = wt.LPARAM
+LRESULT = wt.LPARAM
+HRESULT = c_long
+HANDLE = wt.HANDLE
+
+
+def fn(dll, name, restype, *argtypes):
+    f = getattr(dll, name)
+    f.restype = restype
+    f.argtypes = argtypes
+    return f
+
+
+class BLENDFUNCTION(Structure):
+    _fields_ = [('BlendOp', c_ubyte), ('BlendFlags', c_ubyte),
+                ('SourceConstantAlpha', c_ubyte), ('AlphaFormat', c_ubyte)]
+
+
+class BITMAPINFOHEADER(Structure):
+    _fields_ = [('biSize', DWORD), ('biWidth', c_long), ('biHeight', c_long),
+                ('biPlanes', wt.WORD), ('biBitCount', wt.WORD), ('biCompression', DWORD),
+                ('biSizeImage', DWORD), ('biXPelsPerMeter', c_long), ('biYPelsPerMeter', c_long),
+                ('biClrUsed', DWORD), ('biClrImportant', DWORD)]
+
+
+class BITMAPINFO(Structure):
+    _fields_ = [('bmiHeader', BITMAPINFOHEADER), ('bmiColors', DWORD * 3)]
+
+
+class BITMAP(Structure):
+    _fields_ = [('bmType', c_long), ('bmWidth', c_long), ('bmHeight', c_long),
+                ('bmWidthBytes', c_long), ('bmPlanes', wt.WORD), ('bmBitsPixel', wt.WORD),
+                ('bmBits', c_void_p)]
+
+
+class ACCENTPOLICY(Structure):
+    _fields_ = [('AccentState', c_int), ('AccentFlags', c_int),
+                ('GradientColor', c_uint), ('AnimationId', c_int)]
+
+
+class WINCOMPATTRDATA(Structure):
+    _fields_ = [('Attribute', c_int), ('Data', c_void_p), ('SizeOfData', ctypes.c_size_t)]
+
+
+class APPBARDATA(Structure):
+    _fields_ = [('cbSize', DWORD), ('hWnd', HWND), ('uCallbackMessage', UINT),
+                ('uEdge', UINT), ('rc', wt.RECT), ('lParam', LPARAM)]
+
+
+class MONITORINFO(Structure):
+    _fields_ = [('cbSize', DWORD), ('rcMonitor', wt.RECT), ('rcWork', wt.RECT), ('dwFlags', DWORD)]
+
+
+class TRACKMOUSEEVENT(Structure):
+    _fields_ = [('cbSize', DWORD), ('dwFlags', DWORD), ('hwndTrack', HWND), ('dwHoverTime', DWORD)]
+
+
+class SYSTEM_POWER_STATUS(Structure):
+    _fields_ = [('ACLineStatus', c_ubyte), ('BatteryFlag', c_ubyte), ('BatteryLifePercent', c_ubyte),
+                ('SystemStatusFlag', c_ubyte), ('BatteryLifeTime', DWORD), ('BatteryFullLifeTime', DWORD)]
+
+
+class PAINTSTRUCT(Structure):
+    _fields_ = [('hdc', wt.HDC), ('fErase', BOOL), ('rcPaint', wt.RECT), ('fRestore', BOOL),
+                ('fIncUpdate', BOOL), ('rgbReserved', c_ubyte * 32)]
+
+
+class GUID(Structure):
+    _fields_ = [('Data1', c_ulong), ('Data2', c_ushort), ('Data3', c_ushort), ('Data4', c_ubyte * 8)]
+
+
+def guid(s):
+    return GUID.from_buffer_copy(uuid.UUID(s).bytes_le)
+
+
+class PROPERTYKEY(Structure):
+    _fields_ = [('fmtid', GUID), ('pid', DWORD)]
+
+
+class PROPVARIANT(Structure):
+    # vt + 3 reserved words + 16-byte union (24 bytes on x64)
+    _fields_ = [('vt', c_ushort), ('r1', c_ushort), ('r2', c_ushort), ('r3', c_ushort),
+                ('p', c_void_p), ('p2', c_void_p)]
+
+
+class WINDOWPLACEMENT(Structure):
+    _fields_ = [('length', UINT), ('flags', UINT), ('showCmd', UINT), ('ptMinPosition', wt.POINT),
+                ('ptMaxPosition', wt.POINT), ('rcNormalPosition', wt.RECT)]
+
+
+class DWM_THUMBNAIL_PROPERTIES(Structure):
+    _pack_ = 1
+    _fields_ = [('dwFlags', DWORD), ('rcDestination', wt.RECT), ('rcSource', wt.RECT),
+                ('opacity', c_ubyte), ('fVisible', BOOL), ('fSourceClientAreaOnly', BOOL)]
+
+
+WNDPROC = WINFUNCTYPE(LRESULT, HWND, UINT, WPARAM, LPARAM)
+WNDENUMPROC = WINFUNCTYPE(BOOL, HWND, LPARAM)
+WINEVENTPROC = WINFUNCTYPE(None, HANDLE, DWORD, HWND, c_long, c_long, DWORD, DWORD)
+
+
+class WNDCLASSEXW(Structure):
+    _fields_ = [('cbSize', UINT), ('style', UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', c_int),
+                ('cbWndExtra', c_int), ('hInstance', wt.HINSTANCE), ('hIcon', wt.HICON),
+                ('hCursor', HANDLE), ('hbrBackground', wt.HBRUSH), ('lpszMenuName', wt.LPCWSTR),
+                ('lpszClassName', wt.LPCWSTR), ('hIconSm', wt.HICON)]
+
+
+# --- user32
+RegisterClassExW = fn(user32, 'RegisterClassExW', wt.ATOM, POINTER(WNDCLASSEXW))
+CreateWindowExW = fn(user32, 'CreateWindowExW', HWND, DWORD, wt.LPCWSTR, wt.LPCWSTR, DWORD,
+                     c_int, c_int, c_int, c_int, HWND, wt.HMENU, wt.HINSTANCE, c_void_p)
+DefWindowProcW = fn(user32, 'DefWindowProcW', LRESULT, HWND, UINT, WPARAM, LPARAM)
+DestroyWindow = fn(user32, 'DestroyWindow', BOOL, HWND)
+ShowWindow = fn(user32, 'ShowWindow', BOOL, HWND, c_int)
+ShowWindowAsync = fn(user32, 'ShowWindowAsync', BOOL, HWND, c_int)
+SetWindowPos = fn(user32, 'SetWindowPos', BOOL, HWND, HWND, c_int, c_int, c_int, c_int, UINT)
+GetMessageW = fn(user32, 'GetMessageW', BOOL, POINTER(wt.MSG), HWND, UINT, UINT)
+TranslateMessage = fn(user32, 'TranslateMessage', BOOL, POINTER(wt.MSG))
+DispatchMessageW = fn(user32, 'DispatchMessageW', LRESULT, POINTER(wt.MSG))
+PostMessageW = fn(user32, 'PostMessageW', BOOL, HWND, UINT, WPARAM, LPARAM)
+PostQuitMessage = fn(user32, 'PostQuitMessage', None, c_int)
+SendMessageTimeoutW = fn(user32, 'SendMessageTimeoutW', LRESULT, HWND, UINT, WPARAM, LPARAM, UINT, UINT,
+                         POINTER(ctypes.c_size_t))
+SetTimer = fn(user32, 'SetTimer', ctypes.c_size_t, HWND, ctypes.c_size_t, UINT, c_void_p)
+KillTimer = fn(user32, 'KillTimer', BOOL, HWND, ctypes.c_size_t)
+UpdateLayeredWindow = fn(user32, 'UpdateLayeredWindow', BOOL, HWND, wt.HDC, POINTER(wt.POINT),
+                         POINTER(wt.SIZE), wt.HDC, POINTER(wt.POINT), DWORD, POINTER(BLENDFUNCTION), DWORD)
+GetDC = fn(user32, 'GetDC', wt.HDC, HWND)
+ReleaseDC = fn(user32, 'ReleaseDC', c_int, HWND, wt.HDC)
+BeginPaint = fn(user32, 'BeginPaint', wt.HDC, HWND, POINTER(PAINTSTRUCT))
+EndPaint = fn(user32, 'EndPaint', BOOL, HWND, POINTER(PAINTSTRUCT))
+FillRect = fn(user32, 'FillRect', c_int, wt.HDC, POINTER(wt.RECT), wt.HBRUSH)
+SetWindowRgn = fn(user32, 'SetWindowRgn', c_int, HWND, wt.HRGN, BOOL)
+SetWindowCompositionAttribute = fn(user32, 'SetWindowCompositionAttribute', BOOL, HWND, POINTER(WINCOMPATTRDATA))
+EnumWindows = fn(user32, 'EnumWindows', BOOL, WNDENUMPROC, LPARAM)
+IsWindowVisible = fn(user32, 'IsWindowVisible', BOOL, HWND)
+IsWindow = fn(user32, 'IsWindow', BOOL, HWND)
+IsIconic = fn(user32, 'IsIconic', BOOL, HWND)
+IsZoomed = fn(user32, 'IsZoomed', BOOL, HWND)
+IsHungAppWindow = fn(user32, 'IsHungAppWindow', BOOL, HWND)
+GetWindowLongPtrW = fn(user32, 'GetWindowLongPtrW', ctypes.c_ssize_t, HWND, c_int)
+GetClassLongPtrW = fn(user32, 'GetClassLongPtrW', ctypes.c_size_t, HWND, c_int)
+GetWindow = fn(user32, 'GetWindow', HWND, HWND, UINT)
+GetAncestor = fn(user32, 'GetAncestor', HWND, HWND, UINT)
+GetWindowTextW = fn(user32, 'GetWindowTextW', c_int, HWND, wt.LPWSTR, c_int)
+GetWindowTextLengthW = fn(user32, 'GetWindowTextLengthW', c_int, HWND)
+GetClassNameW = fn(user32, 'GetClassNameW', c_int, HWND, wt.LPWSTR, c_int)
+GetWindowThreadProcessId = fn(user32, 'GetWindowThreadProcessId', DWORD, HWND, POINTER(DWORD))
+GetForegroundWindow = fn(user32, 'GetForegroundWindow', HWND)
+SetForegroundWindow = fn(user32, 'SetForegroundWindow', BOOL, HWND)
+SwitchToThisWindow = fn(user32, 'SwitchToThisWindow', None, HWND, BOOL)
+AllowSetForegroundWindow = fn(user32, 'AllowSetForegroundWindow', BOOL, DWORD)
+GetWindowPlacement = fn(user32, 'GetWindowPlacement', BOOL, HWND, POINTER(WINDOWPLACEMENT))
+AttachThreadInput = fn(user32, 'AttachThreadInput', BOOL, DWORD, DWORD, BOOL)
+FindWindowW = fn(user32, 'FindWindowW', HWND, wt.LPCWSTR, wt.LPCWSTR)
+FindWindowExW = fn(user32, 'FindWindowExW', HWND, HWND, HWND, wt.LPCWSTR, wt.LPCWSTR)
+GetWindowRect = fn(user32, 'GetWindowRect', BOOL, HWND, POINTER(wt.RECT))
+GetCursorPos = fn(user32, 'GetCursorPos', BOOL, POINTER(wt.POINT))
+SetCapture = fn(user32, 'SetCapture', HWND, HWND)
+ReleaseCapture = fn(user32, 'ReleaseCapture', BOOL)
+TrackMouseEvent = fn(user32, 'TrackMouseEvent', BOOL, POINTER(TRACKMOUSEEVENT))
+CreatePopupMenu = fn(user32, 'CreatePopupMenu', wt.HMENU)
+AppendMenuW = fn(user32, 'AppendMenuW', BOOL, wt.HMENU, UINT, ctypes.c_size_t, wt.LPCWSTR)
+TrackPopupMenuEx = fn(user32, 'TrackPopupMenuEx', c_int, wt.HMENU, UINT, c_int, c_int, HWND, c_void_p)
+DestroyMenu = fn(user32, 'DestroyMenu', BOOL, wt.HMENU)
+MonitorFromPoint = fn(user32, 'MonitorFromPoint', wt.HMONITOR, wt.POINT, DWORD)
+GetMonitorInfoW = fn(user32, 'GetMonitorInfoW', BOOL, wt.HMONITOR, POINTER(MONITORINFO))
+RegisterWindowMessageW = fn(user32, 'RegisterWindowMessageW', UINT, wt.LPCWSTR)
+RegisterShellHookWindow = fn(user32, 'RegisterShellHookWindow', BOOL, HWND)
+DeregisterShellHookWindow = fn(user32, 'DeregisterShellHookWindow', BOOL, HWND)
+keybd_event = fn(user32, 'keybd_event', None, c_ubyte, c_ubyte, DWORD, ctypes.c_size_t)
+LoadCursorW = fn(user32, 'LoadCursorW', HANDLE, wt.HINSTANCE, c_void_p)
+SetWinEventHook = fn(user32, 'SetWinEventHook', HANDLE, DWORD, DWORD, wt.HMODULE, WINEVENTPROC, DWORD, DWORD, DWORD)
+UnhookWinEvent = fn(user32, 'UnhookWinEvent', BOOL, HANDLE)
+MessageBoxW = fn(user32, 'MessageBoxW', c_int, HWND, wt.LPCWSTR, wt.LPCWSTR, UINT)
+try:
+    SetProcessDpiAwarenessContext = fn(user32, 'SetProcessDpiAwarenessContext', BOOL, c_void_p)
+except AttributeError:
+    SetProcessDpiAwarenessContext = None
+
+# --- gdi32
+CreateCompatibleDC = fn(gdi32, 'CreateCompatibleDC', wt.HDC, wt.HDC)
+DeleteDC = fn(gdi32, 'DeleteDC', BOOL, wt.HDC)
+SelectObject = fn(gdi32, 'SelectObject', wt.HGDIOBJ, wt.HDC, wt.HGDIOBJ)
+DeleteObject = fn(gdi32, 'DeleteObject', BOOL, wt.HGDIOBJ)
+CreateDIBSection = fn(gdi32, 'CreateDIBSection', wt.HBITMAP, wt.HDC, POINTER(BITMAPINFO), UINT,
+                      POINTER(c_void_p), HANDLE, DWORD)
+GetDIBits = fn(gdi32, 'GetDIBits', c_int, wt.HDC, wt.HBITMAP, UINT, UINT, c_void_p, POINTER(BITMAPINFO), UINT)
+GetObjectW = fn(gdi32, 'GetObjectW', c_int, HANDLE, c_int, c_void_p)
+CreateRoundRectRgn = fn(gdi32, 'CreateRoundRectRgn', wt.HRGN, c_int, c_int, c_int, c_int, c_int, c_int)
+GetStockObject = fn(gdi32, 'GetStockObject', wt.HGDIOBJ, c_int)
+GdiFlush = fn(gdi32, 'GdiFlush', BOOL)
+CreateCompatibleBitmap = fn(gdi32, 'CreateCompatibleBitmap', wt.HBITMAP, wt.HDC, c_int, c_int)
+BitBlt = fn(gdi32, 'BitBlt', BOOL, wt.HDC, c_int, c_int, c_int, c_int, wt.HDC, c_int, c_int, DWORD)
+DrawIconEx = fn(user32, 'DrawIconEx', BOOL, wt.HDC, c_int, c_int, wt.HICON, c_int, c_int, UINT, wt.HBRUSH, UINT)
+
+# --- kernel32
+GetModuleHandleW = fn(kernel32, 'GetModuleHandleW', wt.HMODULE, wt.LPCWSTR)
+OpenProcess = fn(kernel32, 'OpenProcess', HANDLE, DWORD, BOOL, DWORD)
+CloseHandle = fn(kernel32, 'CloseHandle', BOOL, HANDLE)
+QueryFullProcessImageNameW = fn(kernel32, 'QueryFullProcessImageNameW', BOOL, HANDLE, DWORD, wt.LPWSTR, POINTER(DWORD))
+WaitForSingleObject = fn(kernel32, 'WaitForSingleObject', DWORD, HANDLE, DWORD)
+GetCurrentThreadId = fn(kernel32, 'GetCurrentThreadId', DWORD)
+GetSystemPowerStatus = fn(kernel32, 'GetSystemPowerStatus', BOOL, POINTER(SYSTEM_POWER_STATUS))
+GetTimeFormatEx = fn(kernel32, 'GetTimeFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int)
+GetDateFormatEx = fn(kernel32, 'GetDateFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int,
+                     wt.LPCWSTR)
+try:
+    GetApplicationUserModelId = fn(kernel32, 'GetApplicationUserModelId', c_long, HANDLE, POINTER(c_uint), wt.LPWSTR)
+except AttributeError:
+    GetApplicationUserModelId = None
+
+# --- shell32 / ole32
+SHAppBarMessage = fn(shell32, 'SHAppBarMessage', ctypes.c_size_t, DWORD, POINTER(APPBARDATA))
+SHCreateItemFromParsingName = fn(shell32, 'SHCreateItemFromParsingName', HRESULT, wt.LPCWSTR, c_void_p,
+                                 POINTER(GUID), POINTER(c_void_p))
+SHGetPropertyStoreForWindow = fn(shell32, 'SHGetPropertyStoreForWindow', HRESULT, HWND, POINTER(GUID),
+                                 POINTER(c_void_p))
+SHGetPropertyStoreFromParsingName = fn(shell32, 'SHGetPropertyStoreFromParsingName', HRESULT, wt.LPCWSTR,
+                                       c_void_p, c_int, POINTER(GUID), POINTER(c_void_p))
+SHQueryUserNotificationState = fn(shell32, 'SHQueryUserNotificationState', HRESULT, POINTER(c_int))
+ShellExecuteW = fn(shell32, 'ShellExecuteW', c_void_p, HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, c_int)
+CoInitializeEx = fn(ole32, 'CoInitializeEx', HRESULT, c_void_p, DWORD)
+CoCreateInstance = fn(ole32, 'CoCreateInstance', HRESULT, POINTER(GUID), c_void_p, DWORD, POINTER(GUID),
+                      POINTER(c_void_p))
+CoTaskMemFree = fn(ole32, 'CoTaskMemFree', None, c_void_p)
+PropVariantClear = fn(ole32, 'PropVariantClear', HRESULT, POINTER(PROPVARIANT))
+
+# --- dwmapi
+DwmGetWindowAttribute = fn(dwmapi, 'DwmGetWindowAttribute', HRESULT, HWND, DWORD, c_void_p, DWORD)
+DwmSetWindowAttribute = fn(dwmapi, 'DwmSetWindowAttribute', HRESULT, HWND, DWORD, c_void_p, DWORD)
+DwmRegisterThumbnail = fn(dwmapi, 'DwmRegisterThumbnail', HRESULT, HWND, HWND, POINTER(HANDLE))
+DwmUnregisterThumbnail = fn(dwmapi, 'DwmUnregisterThumbnail', HRESULT, HANDLE)
+DwmUpdateThumbnailProperties = fn(dwmapi, 'DwmUpdateThumbnailProperties', HRESULT, HANDLE,
+                                  POINTER(DWM_THUMBNAIL_PROPERTIES))
+DwmQueryThumbnailSourceSize = fn(dwmapi, 'DwmQueryThumbnailSourceSize', HRESULT, HANDLE, POINTER(wt.SIZE))
+
+if shcore:
+    GetDpiForMonitor = fn(shcore, 'GetDpiForMonitor', HRESULT, wt.HMONITOR, c_int, POINTER(c_uint), POINTER(c_uint))
+
+# --- constants
+WM_NULL = 0x0000
+WM_DESTROY = 0x0002
+WM_PAINT = 0x000F
+WM_CLOSE = 0x0010
+WM_QUERYENDSESSION = 0x0011
+WM_ERASEBKGND = 0x0014
+WM_ENDSESSION = 0x0016
+WM_SETTINGCHANGE = 0x001A
+WM_MOUSEACTIVATE = 0x0021
+WM_GETICON = 0x007F
+WM_DISPLAYCHANGE = 0x007E
+WM_NCHITTEST = 0x0084
+WM_SYSCOMMAND = 0x0112
+WM_TIMER = 0x0113
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_RBUTTONUP = 0x0205
+WM_MBUTTONUP = 0x0208
+WM_MOUSEWHEEL = 0x020A
+WM_CAPTURECHANGED = 0x0215
+WM_MOUSELEAVE = 0x02A3
+WM_DPICHANGED = 0x02E0
+WM_APP = 0x8000
+WM_APPBAR = WM_APP + 1
+WM_APP_RENDER = WM_APP + 2
+WM_APP_HANDOVER = WM_APP + 3
+WM_APP_STATE = WM_APP + 4
+SC_MINIMIZE = 0xF020
+MA_NOACTIVATE = 3
+HTTRANSPARENT = -1
+
+WS_POPUP = 0x80000000
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+GWL_EXSTYLE = -20
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
+GW_OWNER = 4
+GA_ROOTOWNER = 3
+SW_HIDE = 0
+SW_SHOWNORMAL = 1
+SW_SHOWNOACTIVATE = 4
+SW_SHOWNA = 8
+SW_RESTORE = 9
+SW_SHOWMAXIMIZED = 3
+WPF_RESTORETOMAXIMIZED = 0x2
+SWP_NOSIZE = 0x1
+SWP_NOMOVE = 0x2
+SWP_NOACTIVATE = 0x10
+SWP_SHOWWINDOW = 0x40
+HWND_TOPMOST = HWND(-1)
+ULW_ALPHA = 2
+TME_LEAVE = 2
+SMTO_ABORTIFHUNG = 2
+
+MF_STRING = 0x0
+MF_GRAYED = 0x1
+MF_CHECKED = 0x8
+MF_POPUP = 0x10
+MF_SEPARATOR = 0x800
+TPM_CENTERALIGN = 0x4
+TPM_BOTTOMALIGN = 0x20
+TPM_RIGHTBUTTON = 0x2
+TPM_RETURNCMD = 0x100
+TPM_NONOTIFY = 0x80
+
+VK_TAB = 0x09
+VK_RETURN = 0x0D
+VK_MENU = 0x12
+VK_LWIN = 0x5B
+VK_VOLUME_MUTE = 0xAD
+VK_VOLUME_DOWN = 0xAE
+VK_VOLUME_UP = 0xAF
+KEYEVENTF_EXTENDEDKEY = 0x1
+KEYEVENTF_KEYUP = 0x2
+
+ABM_NEW = 0
+ABM_REMOVE = 1
+ABM_QUERYPOS = 2
+ABM_SETPOS = 3
+ABM_GETSTATE = 4
+ABM_SETSTATE = 10
+ABN_POSCHANGED = 1
+ABN_FULLSCREENAPP = 2
+ABE_BOTTOM = 3
+ABS_AUTOHIDE = 1
+
+DWMWA_TRANSITIONS_FORCEDISABLED = 3
+DWMWA_EXCLUDED_FROM_PEEK = 12
+DWMWA_CLOAKED = 14
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_DONOTROUND = 1
+DWMWCP_ROUND = 2
+DWM_CORNER_EPX = 8          # radius Windows uses for DWMWCP_ROUND, in effective pixels (14 px at 175%)
+DWMWA_BORDER_COLOR = 34
+DWM_TNP_RECTDESTINATION = 0x1
+DWM_TNP_OPACITY = 0x4
+DWM_TNP_VISIBLE = 0x8
+DWM_TNP_SOURCECLIENTAREAONLY = 0x10
+
+HSHELL_WINDOWCREATED = 1
+HSHELL_WINDOWDESTROYED = 2
+HSHELL_WINDOWACTIVATED = 4
+HSHELL_REDRAW = 6
+HSHELL_WINDOWREPLACED = 13
+HSHELL_RUDEAPPACTIVATED = 0x8004
+HSHELL_FLASH = 0x8006
+
+EVENT_OBJECT_SHOW = 0x8002
+
+PIXEL_PARGB = 0x000E200B
+PIXEL_ARGB = 0x0026200A
+UNIT_PIXEL = 2
+
+ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
+UI_FONTS = ('Segoe UI Variable Text', 'Segoe UI')
+
+T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_TRAYKEY, T_SOON = range(1, 10)
+
+
+def lo_word_signed(v):
+    return ctypes.c_short(v & 0xFFFF).value
+
+
+def hi_word_signed(v):
+    return ctypes.c_short((v >> 16) & 0xFFFF).value
+
+
+def class_name(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def window_text(hwnd):
+    n = GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ''
+    buf = ctypes.create_unicode_buffer(n + 2)
+    GetWindowTextW(hwnd, buf, n + 2)
+    return buf.value
+
+
+def window_rect(hwnd):
+    r = wt.RECT()
+    GetWindowRect(hwnd, byref(r))
+    return r
+
+
+def cursor_pos():
+    p = wt.POINT()
+    GetCursorPos(byref(p))
+    return p.x, p.y
+
+
+def dwm_set(hwnd, attr, value):
+    v = c_int(value)
+    DwmSetWindowAttribute(hwnd, attr, byref(v), sizeof(v))
+
+
+def is_cloaked(hwnd):
+    v = DWORD()
+    if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, byref(v), sizeof(v)) == 0:
+        return v.value != 0
+    return False
+
+
+def press_keys(*vks):
+    for vk in vks:
+        keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk == VK_LWIN else 0, 0)
+    for vk in reversed(vks):
+        keybd_event(vk, 0, KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk == VK_LWIN else 0), 0)
+
+
+def shell_open(target, args=None):
+    try:
+        r = ShellExecuteW(None, None, target, args or None, None, SW_SHOWNORMAL)
+        if (r or 0) > 32:
+            return True
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(['explorer.exe', target])
+        return True
+    except Exception as e:
+        log('launch failed', target, e)
+        return False
+
+
+def primary_monitor():
+    hmon = MonitorFromPoint(wt.POINT(0, 0), 1)
+    mi = MONITORINFO()
+    mi.cbSize = sizeof(MONITORINFO)
+    GetMonitorInfoW(hmon, byref(mi))
+    dpi = 96
+    if shcore:
+        dx, dy = c_uint(), c_uint()
+        if GetDpiForMonitor(hmon, 0, byref(dx), byref(dy)) == 0 and dx.value:
+            dpi = dx.value
+    return mi.rcMonitor, dpi / 96.0
+
+
+# =============================================================================
+#  COM helpers (vtable calls through ctypes)
+# =============================================================================
+
+_vt_protos = {}
+
+
+def vtcall(obj, index, argtypes, *args, restype=HRESULT):
+    key = (restype, argtypes)
+    proto = _vt_protos.get(key)
+    if proto is None:
+        proto = _vt_protos[key] = WINFUNCTYPE(restype, c_void_p, *argtypes)
+    vtbl = ctypes.cast(obj, POINTER(POINTER(c_void_p))).contents
+    return proto(vtbl[index])(obj, *args)
+
+
+def com_release(obj):
+    if obj:
+        vtcall(obj, 2, (), restype=c_ulong)
+
+
+IID_IShellItem = guid('43826d1e-e718-42ee-bc55-a1e261c37bfe')
+IID_IShellItemImageFactory = guid('bcc18b79-ba16-442f-80c4-8a59c30c463b')
+IID_IPropertyStore = guid('886d8eeb-8cf2-4446-8d02-cdba1dbdcf99')
+PKEY_AppUserModel_ID = PROPERTYKEY(guid('9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3'), 5)
+PKEY_FileDescription = PROPERTYKEY(guid('0CEF7D53-FA64-11D1-A203-0000F81FEDEE'), 3)
+PKEY_Link_TargetParsingPath = PROPERTYKEY(guid('B9B4B3FC-2B51-4A42-B5D8-324146AFCF25'), 2)
+CLSID_MMDeviceEnumerator = guid('BCDE0395-E52F-467C-8E3D-C4579291692E')
+IID_IMMDeviceEnumerator = guid('A95664D2-9614-4F35-A746-DE8DB63617E6')
+IID_IAudioEndpointVolume = guid('5CDF2C82-841E-4546-9722-0CF74078229A')
+CLSID_NetworkListManager = guid('DCB00C01-570F-4A9B-8D69-199FDBA5723B')
+IID_INetworkListManager = guid('DCB00000-570F-4A9B-8D69-199FDBA5723B')
+CLSCTX_ALL = 0x17
+
+
+def ps_get_string(store, key):
+    pv = PROPVARIANT()
+    try:
+        hr = vtcall(store, 5, (POINTER(PROPERTYKEY), POINTER(PROPVARIANT)), byref(key), byref(pv))
+        if hr == 0 and pv.vt == 31 and pv.p:  # VT_LPWSTR
+            return ctypes.wstring_at(pv.p)
+        return ''
+    finally:
+        PropVariantClear(byref(pv))
+
+
+def window_aumid(hwnd):
+    store = c_void_p()
+    try:
+        if SHGetPropertyStoreForWindow(hwnd, byref(IID_IPropertyStore), byref(store)) != 0 or not store:
+            return ''
+    except OSError:
+        return ''
+    try:
+        return ps_get_string(store, PKEY_AppUserModel_ID)
+    finally:
+        com_release(store)
+
+
+def parsing_property(name, key):
+    store = c_void_p()
+    try:
+        if SHGetPropertyStoreFromParsingName(name, None, 0, byref(IID_IPropertyStore), byref(store)) != 0 or not store:
+            return ''
+    except OSError:
+        return ''
+    try:
+        return ps_get_string(store, key)
+    finally:
+        com_release(store)
+
+
+def shell_item(name, iid):
+    p = c_void_p()
+    try:
+        if SHCreateItemFromParsingName(name, None, byref(iid), byref(p)) == 0 and p:
+            return p
+    except OSError:
+        pass
+    return None
+
+
+def shell_item_exists(name):
+    it = shell_item(name, IID_IShellItem)
+    if it:
+        com_release(it)
+        return True
+    return False
+
+
+def shell_display_name(name):
+    it = shell_item(name, IID_IShellItem)
+    if not it:
+        return ''
+    try:
+        s = c_void_p()
+        if vtcall(it, 5, (c_int, POINTER(c_void_p)), 0, byref(s)) == 0 and s.value:
+            r = ctypes.wstring_at(s.value)
+            CoTaskMemFree(s)
+            return r
+        return ''
+    finally:
+        com_release(it)
+
+
+def process_path(pid):
+    h = OpenProcess(0x1000, False, pid)
+    if not h:
+        return ''
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = DWORD(1024)
+        if QueryFullProcessImageNameW(h, 0, buf, byref(n)):
+            return buf.value
+        return ''
+    finally:
+        CloseHandle(h)
+
+
+def process_aumid(pid):
+    if not GetApplicationUserModelId:
+        return ''
+    h = OpenProcess(0x1000, False, pid)
+    if not h:
+        return ''
+    try:
+        n = c_uint(512)
+        buf = ctypes.create_unicode_buffer(512)
+        if GetApplicationUserModelId(h, byref(n), buf) == 0:
+            return buf.value
+        return ''
+    finally:
+        CloseHandle(h)
+
+
+def window_pid(hwnd):
+    pid = DWORD()
+    GetWindowThreadProcessId(hwnd, byref(pid))
+    return pid.value
+
+
+# =============================================================================
+#  GDI+ drawing
+# =============================================================================
+
+class GdiplusStartupInput(Structure):
+    _fields_ = [('GdiplusVersion', c_uint), ('DebugEventCallback', c_void_p),
+                ('SuppressBackgroundThread', BOOL), ('SuppressExternalCodecs', BOOL)]
+
+
+class RectF(Structure):
+    _fields_ = [('X', c_float), ('Y', c_float), ('Width', c_float), ('Height', c_float)]
+
+
+class PointF(Structure):
+    _fields_ = [('X', c_float), ('Y', c_float)]
+
+
+def _gp(name, *args):
+    return fn(gdiplus, name, c_int, *args)
+
+
+P = c_void_p
+PP = POINTER(c_void_p)
+F = c_float
+GdiplusStartup = _gp('GdiplusStartup', POINTER(ctypes.c_size_t), POINTER(GdiplusStartupInput), c_void_p)
+GdipCreateBitmapFromScan0 = _gp('GdipCreateBitmapFromScan0', c_int, c_int, c_int, c_int, c_void_p, PP)
+GdipCloneBitmapAreaI = _gp('GdipCloneBitmapAreaI', c_int, c_int, c_int, c_int, c_int, P, PP)
+GdipGetImageGraphicsContext = _gp('GdipGetImageGraphicsContext', P, PP)
+GdipDeleteGraphics = _gp('GdipDeleteGraphics', P)
+GdipDisposeImage = _gp('GdipDisposeImage', P)
+GdipGraphicsClear = _gp('GdipGraphicsClear', P, c_uint)
+GdipSetSmoothingMode = _gp('GdipSetSmoothingMode', P, c_int)
+GdipSetPixelOffsetMode = _gp('GdipSetPixelOffsetMode', P, c_int)
+GdipSetInterpolationMode = _gp('GdipSetInterpolationMode', P, c_int)
+GdipSetTextRenderingHint = _gp('GdipSetTextRenderingHint', P, c_int)
+GdipFlush = _gp('GdipFlush', P, c_int)
+GdipCreateSolidFill = _gp('GdipCreateSolidFill', c_uint, PP)
+GdipCreateLineBrush = _gp('GdipCreateLineBrush', POINTER(PointF), POINTER(PointF), c_uint, c_uint, c_int, PP)
+GdipDeleteBrush = _gp('GdipDeleteBrush', P)
+GdipCreatePen1 = _gp('GdipCreatePen1', c_uint, F, c_int, PP)
+GdipCreatePen2 = _gp('GdipCreatePen2', P, F, c_int, PP)
+GdipSetClipPath = _gp('GdipSetClipPath', P, P, c_int)
+GdipResetClip = _gp('GdipResetClip', P)
+GdipDeletePen = _gp('GdipDeletePen', P)
+GdipCreatePath = _gp('GdipCreatePath', c_int, PP)
+GdipDeletePath = _gp('GdipDeletePath', P)
+GdipStartPathFigure = _gp('GdipStartPathFigure', P)
+GdipAddPathArc = _gp('GdipAddPathArc', P, F, F, F, F, F, F)
+GdipClosePathFigure = _gp('GdipClosePathFigure', P)
+GdipFillPath = _gp('GdipFillPath', P, P, P)
+GdipDrawPath = _gp('GdipDrawPath', P, P, P)
+GdipFillEllipse = _gp('GdipFillEllipse', P, P, F, F, F, F)
+GdipDrawLine = _gp('GdipDrawLine', P, P, F, F, F, F)
+GdipDrawImageRect = _gp('GdipDrawImageRect', P, P, F, F, F, F)
+GdipDrawImageRectRect = _gp('GdipDrawImageRectRect', P, P, F, F, F, F, F, F, F, F, c_int, P, c_void_p, c_void_p)
+GdipCreateImageAttributes = _gp('GdipCreateImageAttributes', PP)
+GdipSetImageAttributesColorMatrix = _gp('GdipSetImageAttributesColorMatrix', P, c_int, BOOL, c_void_p, c_void_p, c_int)
+GdipDisposeImageAttributes = _gp('GdipDisposeImageAttributes', P)
+GdipCreateFontFamilyFromName = _gp('GdipCreateFontFamilyFromName', wt.LPCWSTR, c_void_p, PP)
+GdipCreateFont = _gp('GdipCreateFont', P, F, c_int, c_int, PP)
+GdipCreateStringFormat = _gp('GdipCreateStringFormat', c_int, wt.WORD, PP)
+GdipSetStringFormatAlign = _gp('GdipSetStringFormatAlign', P, c_int)
+GdipSetStringFormatLineAlign = _gp('GdipSetStringFormatLineAlign', P, c_int)
+GdipSetStringFormatTrimming = _gp('GdipSetStringFormatTrimming', P, c_int)
+GdipDrawString = _gp('GdipDrawString', P, wt.LPCWSTR, c_int, P, POINTER(RectF), P, P)
+GdipMeasureString = _gp('GdipMeasureString', P, wt.LPCWSTR, c_int, P, POINTER(RectF), P, POINTER(RectF),
+                        POINTER(c_int), POINTER(c_int))
+
+_gdip_token = ctypes.c_size_t()
+
+
+def gdip_start():
+    inp = GdiplusStartupInput(1, None, False, False)
+    GdiplusStartup(byref(_gdip_token), byref(inp), None)
+
+
+def setup_graphics(g):
+    GdipSetSmoothingMode(g, 4)          # anti-alias
+    GdipSetPixelOffsetMode(g, 4)        # half
+    GdipSetInterpolationMode(g, 7)      # high quality bicubic
+    GdipSetTextRenderingHint(g, 4)      # anti-alias (works on transparent surfaces)
+
+
+_families = {}
+_fonts = {}
+_formats = {}
+
+
+def _family(kind):
+    if kind in _families:
+        return _families[kind]
+    names = ICON_FONTS if kind == 'icon' else UI_FONTS
+    for n in names:
+        f = c_void_p()
+        if GdipCreateFontFamilyFromName(n, None, byref(f)) == 0 and f:
+            _families[kind] = f
+            return f
+    raise RuntimeError('font not found: %r' % (names,))
+
+
+def font(kind, px, bold=False):
+    key = (kind, round(px * 2) / 2.0, bold)
+    f = _fonts.get(key)
+    if f is None:
+        f = c_void_p()
+        GdipCreateFont(_family(kind), key[1], 1 if bold else 0, UNIT_PIXEL, byref(f))
+        _fonts[key] = f
+    return f
+
+
+def string_format(align, valign, clip=False):
+    key = (align, valign, clip)
+    f = _formats.get(key)
+    if f is None:
+        f = c_void_p()
+        flags = 0x1000 | (0 if clip else 0x4000)   # no-wrap (+ no-clip)
+        GdipCreateStringFormat(flags, 0, byref(f))
+        GdipSetStringFormatAlign(f, align)
+        GdipSetStringFormatLineAlign(f, valign)
+        GdipSetStringFormatTrimming(f, 3)  # ellipsis
+        _formats[key] = f
+    return f
+
+
+def rrect_path(x, y, w, h, r, path=None):
+    if path is None:
+        path = c_void_p()
+        GdipCreatePath(0, byref(path))
+    r = max(0.1, min(r, w / 2.0, h / 2.0))
+    d = r * 2
+    GdipStartPathFigure(path)
+    GdipAddPathArc(path, x, y, d, d, 180, 90)
+    GdipAddPathArc(path, x + w - d, y, d, d, 270, 90)
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0, 90)
+    GdipAddPathArc(path, x, y + h - d, d, d, 90, 90)
+    GdipClosePathFigure(path)
+    return path
+
+
+class Img:
+    __slots__ = ('bmp', 'w', 'h')
+
+    def __init__(self, bmp, w, h):
+        self.bmp, self.w, self.h = bmp, w, h
+
+    def free(self):
+        if self.bmp:
+            GdipDisposeImage(self.bmp)
+            self.bmp = None
+
+
+class Canvas:
+    def __init__(self, g):
+        self.g = g
+
+    def clear(self, color=0):
+        GdipGraphicsClear(self.g, color)
+
+    @staticmethod
+    def _brush(color):
+        b = c_void_p()
+        GdipCreateSolidFill(color & 0xFFFFFFFF, byref(b))
+        return b
+
+    def fill_rrect(self, x, y, w, h, r, color):
+        if w <= 0 or h <= 0 or not (color >> 24):
+            return
+        p = rrect_path(x, y, w, h, r)
+        b = self._brush(color)
+        GdipFillPath(self.g, b, p)
+        GdipDeleteBrush(b)
+        GdipDeletePath(p)
+
+    def fill_rrect_gradient(self, x, y, w, h, r, c1, c2, x1=None, y1=None, x2=None, y2=None):
+        if w <= 0 or h <= 0:
+            return
+        p = rrect_path(x, y, w, h, r)
+        b = c_void_p()
+        p1 = PointF(x if x1 is None else x1, (y if y1 is None else y1) - 0.5)
+        p2 = PointF(x if x2 is None else x2, (y + h if y2 is None else y2) + 0.5)
+        GdipCreateLineBrush(byref(p1), byref(p2), c1 & 0xFFFFFFFF, c2 & 0xFFFFFFFF, 3, byref(b))
+        GdipFillPath(self.g, b, p)
+        GdipDeleteBrush(b)
+        GdipDeletePath(p)
+
+    def stroke_rrect(self, x, y, w, h, r, color, width):
+        if w <= 0 or h <= 0 or not (color >> 24):
+            return
+        p = rrect_path(x, y, w, h, r)
+        pen = c_void_p()
+        GdipCreatePen1(color & 0xFFFFFFFF, width, UNIT_PIXEL, byref(pen))
+        GdipDrawPath(self.g, pen, p)
+        GdipDeletePen(pen)
+        GdipDeletePath(p)
+
+    def stroke_rrect_gradient(self, x, y, w, h, r, c_top, c_bottom, width):
+        if w <= 0 or h <= 0:
+            return
+        p = rrect_path(x, y, w, h, r)
+        b = c_void_p()
+        GdipCreateLineBrush(byref(PointF(x, y - 1)), byref(PointF(x, y + h + 1)), c_top & 0xFFFFFFFF,
+                            c_bottom & 0xFFFFFFFF, 3, byref(b))
+        pen = c_void_p()
+        GdipCreatePen2(b, width, UNIT_PIXEL, byref(pen))
+        GdipDrawPath(self.g, pen, p)
+        GdipDeletePen(pen)
+        GdipDeleteBrush(b)
+        GdipDeletePath(p)
+
+    def clip_rrect(self, x, y, w, h, r):
+        p = rrect_path(x, y, w, h, r)
+        GdipSetClipPath(self.g, p, 0)   # replace
+        GdipDeletePath(p)
+
+    def reset_clip(self):
+        GdipResetClip(self.g)
+
+    def ring_shadow(self, x, y, w, h, r, s, strength=1.0, dark=True):
+        """Soft shadow around a rounded rectangle, drawn only outside it."""
+        steps = 7
+        for i in range(steps, 0, -1):
+            spread = i * 1.6 * s
+            a = int((0x10 if dark else 0x0B) * strength * (1 - (i - 1) / steps) + 2)
+            p = c_void_p()
+            GdipCreatePath(0, byref(p))   # alternate fill: outer minus inner
+            rrect_path(x - spread, y - spread + 1.5 * s, w + 2 * spread, h + 2 * spread, r + spread, p)
+            rrect_path(x, y, w, h, r, p)
+            b = self._brush(a << 24)
+            GdipFillPath(self.g, b, p)
+            GdipDeleteBrush(b)
+            GdipDeletePath(p)
+
+    def fill_ellipse(self, x, y, w, h, color):
+        b = self._brush(color)
+        GdipFillEllipse(self.g, b, x, y, w, h)
+        GdipDeleteBrush(b)
+
+    def line(self, x1, y1, x2, y2, color, width):
+        pen = c_void_p()
+        GdipCreatePen1(color & 0xFFFFFFFF, width, UNIT_PIXEL, byref(pen))
+        GdipDrawLine(self.g, pen, x1, y1, x2, y2)
+        GdipDeletePen(pen)
+
+    def text(self, s, fnt, color, x, y, w, h, align=1, valign=1, clip=False):
+        if not s:
+            return
+        b = self._brush(color)
+        rc = RectF(x, y, w, h)
+        GdipDrawString(self.g, s, len(s), fnt, byref(rc), string_format(align, valign, clip), b)
+        GdipDeleteBrush(b)
+
+    def measure(self, s, fnt):
+        if not s:
+            return 0.0, 0.0
+        layout = RectF(0, 0, 10000, 1000)
+        box = RectF()
+        GdipMeasureString(self.g, s, len(s), fnt, byref(layout), string_format(0, 0), byref(box), None, None)
+        return box.Width, box.Height
+
+    def image(self, img, x, y, w, h, opacity=1.0):
+        if img is None or not img.bmp:
+            return
+        if opacity >= 0.999:
+            GdipDrawImageRect(self.g, img.bmp, x, y, w, h)
+            return
+        m = (c_float * 25)(*[0.0] * 25)
+        m[0] = m[6] = m[12] = m[24] = 1.0
+        m[18] = max(0.0, opacity)
+        attrs = c_void_p()
+        GdipCreateImageAttributes(byref(attrs))
+        GdipSetImageAttributesColorMatrix(attrs, 0, True, m, None, 0)
+        GdipDrawImageRectRect(self.g, img.bmp, x, y, w, h, 0, 0, img.w, img.h, UNIT_PIXEL, attrs, None, None)
+        GdipDisposeImageAttributes(attrs)
+
+
+def new_bitmap(w, h):
+    bmp = c_void_p()
+    GdipCreateBitmapFromScan0(int(w), int(h), 0, PIXEL_PARGB, None, byref(bmp))
+    g = c_void_p()
+    GdipGetImageGraphicsContext(bmp, byref(g))
+    setup_graphics(g)
+    return bmp, g
+
+
+class Surface:
+    """A 32-bit premultiplied DIB that GDI+ draws into and UpdateLayeredWindow shows."""
+
+    def __init__(self, w, h):
+        self.w, self.h = max(1, int(w)), max(1, int(h))
+        bmi = BITMAPINFO()
+        hd = bmi.bmiHeader
+        hd.biSize = sizeof(BITMAPINFOHEADER)
+        hd.biWidth = self.w
+        hd.biHeight = -self.h
+        hd.biPlanes = 1
+        hd.biBitCount = 32
+        self.hdc = CreateCompatibleDC(None)
+        self.bits = c_void_p()
+        self.hbm = CreateDIBSection(self.hdc, byref(bmi), 0, byref(self.bits), None, 0)
+        self.old = SelectObject(self.hdc, self.hbm)
+        self.bmp = c_void_p()
+        GdipCreateBitmapFromScan0(self.w, self.h, self.w * 4, PIXEL_PARGB, self.bits, byref(self.bmp))
+        self.g = c_void_p()
+        GdipGetImageGraphicsContext(self.bmp, byref(self.g))
+        setup_graphics(self.g)
+        self.c = Canvas(self.g)
+
+    def present(self, hwnd, x, y):
+        GdipFlush(self.g, 1)
+        GdiFlush()
+        blend = BLENDFUNCTION(0, 0, 255, 1)
+        UpdateLayeredWindow(hwnd, None, byref(wt.POINT(int(x), int(y))), byref(wt.SIZE(self.w, self.h)),
+                            self.hdc, byref(wt.POINT(0, 0)), 0, byref(blend), ULW_ALPHA)
+
+    def free(self):
+        GdipDeleteGraphics(self.g)
+        GdipDisposeImage(self.bmp)
+        SelectObject(self.hdc, self.old)
+        DeleteObject(self.hbm)
+        DeleteDC(self.hdc)
+
+
+_measure_canvas = None
+
+
+def measure(s, fnt):
+    global _measure_canvas
+    if _measure_canvas is None:
+        bmp, g = new_bitmap(4, 4)
+        _measure_canvas = Canvas(g)
+    return _measure_canvas.measure(s, fnt)
+
+
+# =============================================================================
+#  Icons
+# =============================================================================
+
+def pixels_to_img(raw, w, h, premultiplied=None):
+    """raw: BGRA bytes, top-down."""
+    raw = bytes(raw)
+    alphas = raw[3::4]
+    if not alphas or max(alphas) == 0:
+        ba = bytearray(raw)
+        ba[3::4] = b'\xff' * (w * h)
+        raw = bytes(ba)
+        premultiplied = True
+    elif premultiplied is None:
+        premultiplied = True
+        for i in range(0, len(raw), 4):
+            a = raw[i + 3]
+            if raw[i] > a or raw[i + 1] > a or raw[i + 2] > a:
+                premultiplied = False
+                break
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    src = c_void_p()
+    if GdipCreateBitmapFromScan0(w, h, w * 4, PIXEL_PARGB if premultiplied else PIXEL_ARGB, buf, byref(src)) != 0:
+        return None
+    dst = c_void_p()
+    GdipCloneBitmapAreaI(0, 0, w, h, PIXEL_PARGB, src, byref(dst))
+    GdipDisposeImage(src)
+    return Img(dst, w, h) if dst else None
+
+
+def hbitmap_to_img(hbm):
+    try:
+        bm = BITMAP()
+        GetObjectW(hbm, sizeof(bm), byref(bm))
+        w, h = bm.bmWidth, abs(bm.bmHeight)
+        if w <= 0 or h <= 0:
+            return None
+        bmi = BITMAPINFO()
+        hd = bmi.bmiHeader
+        hd.biSize = sizeof(BITMAPINFOHEADER)
+        hd.biWidth, hd.biHeight, hd.biPlanes, hd.biBitCount = w, -h, 1, 32
+        buf = (c_ubyte * (w * h * 4))()
+        hdc = GetDC(None)
+        GetDIBits(hdc, hbm, 0, h, buf, byref(bmi), 0)
+        ReleaseDC(None, hdc)
+        return pixels_to_img(buf, w, h)
+    finally:
+        DeleteObject(hbm)
+
+
+def shell_image(name, size):
+    fac = shell_item(name, IID_IShellItemImageFactory)
+    if not fac:
+        return None
+    try:
+        hbm = wt.HBITMAP()
+        # SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK
+        if vtcall(fac, 3, (wt.SIZE, c_int, POINTER(wt.HBITMAP)), wt.SIZE(size, size), 0x5, byref(hbm)) != 0 or not hbm:
+            return None
+        return hbitmap_to_img(hbm)
+    except OSError:
+        return None
+    finally:
+        com_release(fac)
+
+
+def hicon_to_img(hicon, size):
+    bmi = BITMAPINFO()
+    hd = bmi.bmiHeader
+    hd.biSize = sizeof(BITMAPINFOHEADER)
+    hd.biWidth, hd.biHeight, hd.biPlanes, hd.biBitCount = size, -size, 1, 32
+
+    def draw(flags):
+        dc = CreateCompatibleDC(None)
+        bits = c_void_p()
+        hbm = CreateDIBSection(dc, byref(bmi), 0, byref(bits), None, 0)
+        old = SelectObject(dc, hbm)
+        ctypes.memset(bits, 0, size * size * 4)
+        DrawIconEx(dc, 0, 0, hicon, size, size, 0, None, flags)
+        GdiFlush()
+        data = ctypes.string_at(bits, size * size * 4)
+        SelectObject(dc, old)
+        DeleteObject(hbm)
+        DeleteDC(dc)
+        return data
+
+    img = draw(3)  # DI_NORMAL
+    if max(img[3::4]) == 0:   # icon without alpha: build alpha from its mask
+        mask = draw(1)  # DI_MASK (white = transparent)
+        ba = bytearray(img)
+        ba[3::4] = bytes(0 if mask[i] > 127 else 255 for i in range(0, len(mask), 4))
+        img = bytes(ba)
+        # premultiply is a no-op for 0/255 alpha except fully transparent pixels
+        ba = bytearray(img)
+        for i in range(0, len(ba), 4):
+            if ba[i + 3] == 0:
+                ba[i] = ba[i + 1] = ba[i + 2] = 0
+        img = bytes(ba)
+    return pixels_to_img(img, size, size, premultiplied=True)
+
+
+def window_hicon(hwnd):
+    res = ctypes.c_size_t()
+    for typ in (1, 2, 0):   # ICON_BIG, ICON_SMALL2, ICON_SMALL
+        if SendMessageTimeoutW(hwnd, WM_GETICON, typ, 0, SMTO_ABORTIFHUNG, 80, byref(res)) and res.value:
+            return res.value
+    for idx in (-14, -34):  # GCLP_HICON, GCLP_HICONSM
+        v = GetClassLongPtrW(hwnd, idx)
+        if v:
+            return v
+    return None
+
+
+def letter_icon(name, size):
+    bmp, g = new_bitmap(size, size)
+    c = Canvas(g)
+    h = sum(ord(ch) for ch in (name or '?')) % 6
+    pairs = [(0xFF4F8DF7, 0xFF2456C7), (0xFF39C489, 0xFF158A5A), (0xFFF2884B, 0xFFCC4F1D),
+             (0xFFB473F5, 0xFF7B3FCB), (0xFFF25C7A, 0xFFC02A4B), (0xFF4CC3D9, 0xFF1F8AA5)][h]
+    m = size * 0.1
+    c.fill_rrect_gradient(m, m, size - 2 * m, size - 2 * m, size * 0.22, pairs[0], pairs[1])
+    c.text((name or '?')[:1].upper(), font('ui', size * 0.42, True), 0xFFFFFFFF, 0, 0, size, size, 1, 1)
+    GdipDeleteGraphics(g)
+    return Img(bmp, size, size)
+
+
+def glyph_icon(char, size, color, em=0.56):
+    bmp, g = new_bitmap(size, size)
+    Canvas(g).text(char, font('icon', size * em), color, 0, 0, size, size, 1, 1)
+    GdipDeleteGraphics(g)
+    return Img(bmp, size, size)
+
+
+def start_logo(size):
+    bmp, g = new_bitmap(size, size)
+    c = Canvas(g)
+    logo = size * 0.74
+    gap = logo * 0.07
+    q = (logo - gap) / 2
+    o = (size - logo) / 2
+    for dx in (0, 1):
+        for dy in (0, 1):
+            x = o + dx * (q + gap)
+            y = o + dy * (q + gap)
+            c.fill_rrect_gradient(x, y, q, q, q * 0.12, 0xFF64D2FF, 0xFF0A62D6, o, o, o + logo, o + logo)
+    GdipDeleteGraphics(g)
+    return Img(bmp, size, size)
+
+
+# =============================================================================
+#  Config
+# =============================================================================
+
+DEFAULTS = {
+    'icon_size': 30,
+    'magnify': True,
+    'magnify_amount': 0.45,
+    'labels': True,
+    'previews': True,
+    'theme': 'auto',          # auto | dark | light
+    'frosted': False,         # stronger tint (more frosted, less see-through)
+    'corner_radius': 18,      # in effective pixels; Mac-like. Needs live glass (otherwise Windows' 8 is used)
+    'autohide': True,         # hide only while the active window needs the space
+    'reserve_space': False,   # reserving space shrinks the desktop, which rearranges desktop icons
+    'hide_windows_taskbar': True,
+    'show_search': True,
+    'show_taskview': False,
+    'show_battery_percent': True,
+    'show_date': True,
+    'start_with_windows': False,
+    'margin': 8,
+    'pins': None,
+}
+
+KNOWN_EXE = {
+    'microsoft.windows.explorer': os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'explorer.exe'),
+}
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update(data)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log('config unreadable, using defaults:', e)
+    if not isinstance(cfg.get('pins'), list):
+        cfg['pins'] = default_pins()
+        save_config(cfg)
+    return cfg
+
+
+_saved_mtime = [0.0]
+
+
+def save_config(cfg):
+    try:
+        tmp = CONFIG_PATH + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(tmp, CONFIG_PATH)
+        _saved_mtime[0] = os.path.getmtime(CONFIG_PATH)
+    except Exception as e:
+        log('could not save config:', e)
+
+
+def windows_taskbar_pins():
+    """Pins of the real Windows taskbar, in order."""
+    folder = os.path.join(os.environ.get('APPDATA', ''), r'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
+    order = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband') as k:
+            blob = winreg.QueryValueEx(k, 'Favorites')[0]
+        found = []
+        for start in (0, 1):
+            text = blob[start:len(blob) - ((len(blob) - start) % 2)].decode('utf-16-le', 'ignore')
+            for m in re.finditer(r'[\x20-\x7e]{4,}', text):
+                found.append((m.start() * 2 + start, m.group()))
+        found.sort()
+        for _, sname in found:
+            if sname.lower().endswith('.lnk') or re.match(r'^[\w.\-]+_[a-z0-9]{13}![\w.\-]+$', sname):
+                if sname not in order:
+                    order.append(sname)
+    except OSError:
+        pass
+    pins = []
+    lnks = []
+    try:
+        lnks = [f for f in os.listdir(folder) if f.lower().endswith('.lnk')]
+    except OSError:
+        pass
+    rank = {n.lower(): i for i, n in enumerate(order)}
+    lnks.sort(key=lambda n: rank.get(n.lower(), 999))
+    for f in lnks:
+        path = os.path.join(folder, f)
+        pins.append({'name': f[:-4], 'path': path, 'aumid': parsing_property(path, PKEY_AppUserModel_ID)})
+    for sname in order:
+        if '!' in sname and shell_item_exists('shell:AppsFolder\\' + sname):
+            pins.append({'name': shell_display_name('shell:AppsFolder\\' + sname) or sname, 'aumid': sname})
+    return pins
+
+
+def pin_key(p):
+    return 'pin:' + (p.get('aumid') or p.get('path') or p.get('name') or '?').lower()
+
+
+def default_pins():
+    pins, seen = [], set()
+
+    def add(p):
+        ids = {pin_key(p)}
+        if p.get('aumid'):
+            ids.add('aumid:' + p['aumid'].lower())
+        if ids & seen:
+            return
+        seen.update(ids)
+        pins.append(p)
+
+    add({'name': 'File Explorer', 'aumid': 'Microsoft.Windows.Explorer'})
+    for p in windows_taskbar_pins():
+        add(p)
+    for name, aumid in (('Microsoft Edge', 'MSEdge'), ('Google Chrome', 'Chrome')):
+        if shell_item_exists('shell:AppsFolder\\' + aumid):
+            add({'name': name, 'aumid': aumid})
+    return pins
+
+
+def set_autostart(enable):
+    key = r'Software\Microsoft\Windows\CurrentVersion\Run'
+    pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+    if not os.path.exists(pyw):
+        pyw = sys.executable
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+            if enable:
+                winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, '"%s" "%s"' % (pyw, SCRIPT))
+            else:
+                try:
+                    winreg.DeleteValue(k, APP)
+                except FileNotFoundError:
+                    pass
+    except OSError as e:
+        log('autostart change failed:', e)
+
+
+# =============================================================================
+#  Theme
+# =============================================================================
+
+def system_light_theme():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+            return winreg.QueryValueEx(k, 'SystemUsesLightTheme')[0] == 1
+    except OSError:
+        return False
+
+
+def accent_color(light):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Explorer\Accent') as k:
+            pal = winreg.QueryValueEx(k, 'AccentPalette')[0]
+        i = 4 if light else 1
+        r, g, b = pal[i * 4], pal[i * 4 + 1], pal[i * 4 + 2]
+        return 0xFF000000 | (r << 16) | (g << 8) | b
+    except (OSError, IndexError):
+        return 0xFF0067C0 if light else 0xFF4CC2FF
+
+
+def transparency_enabled():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+            return winreg.QueryValueEx(k, 'EnableTransparency')[0] != 0
+    except OSError:
+        return True
+
+
+class Theme:
+    def __init__(self, cfg):
+        mode = cfg.get('theme', 'auto')
+        self.light = system_light_theme() if mode == 'auto' else (mode == 'light')
+        frosted = bool(cfg.get('frosted'))
+        clear = transparency_enabled()          # with transparency off, Windows shows no blur: stay readable
+        self.accent = accent_color(self.light)
+        self.flash = 0xFFFFB13B
+        if not self.light:
+            tint = 0xEE if not clear else (0x84 if frosted else 0x3C)
+            self.fill = (tint << 24) | 0x16161C                   # glass tint
+            self.glaze_top, self.glaze_bottom = 0x1AFFFFFF, 0x04FFFFFF   # light falling on the glass
+            self.sheen_a, self.sheen_b = 0x24FFFFFF, 0x00FFFFFF          # glossy upper half
+            self.rim_top, self.rim_bottom = 0xA8FFFFFF, 0x1CFFFFFF       # bright edge, strongest on top
+            self.border = 0x40FFFFFF
+            self.outline = 0x4D000000
+            self.text, self.text2, self.dim = 0xFFFFFFFF, 0xCCFFFFFF, 0x55FFFFFF
+            self.hover, self.pressed = 0x1FFFFFFF, 0x12FFFFFF
+            self.sep, self.dot = 0x33FFFFFF, 0xA0FFFFFF
+            self.label_bg, self.label_border, self.label_text = 0xEE2A2A2E, 0x2AFFFFFF, 0xFFFFFFFF
+            self.panel_fill = 0xEE1E1E22 if not clear else 0x8A1A1A20
+            self.card_hover = 0x1AFFFFFF
+            self.blur_tint = 0x60202020   # AABBGGRR for acrylic (standard-blur fallback)
+        else:
+            tint = 0xF0 if not clear else (0x96 if frosted else 0x40)
+            self.fill = (tint << 24) | 0xF7F7FA
+            self.glaze_top, self.glaze_bottom = 0x4DFFFFFF, 0x12FFFFFF
+            self.sheen_a, self.sheen_b = 0x4DFFFFFF, 0x00FFFFFF
+            self.rim_top, self.rim_bottom = 0xF2FFFFFF, 0x5CFFFFFF
+            self.border = 0x99FFFFFF
+            self.outline = 0x2B000000
+            self.text, self.text2, self.dim = 0xFF1B1B1F, 0xB3000000, 0x45000000
+            self.hover, self.pressed = 0x18000000, 0x0E000000
+            self.sep, self.dot = 0x2A000000, 0x8A000000
+            self.label_bg, self.label_border, self.label_text = 0xF5FAFAFB, 0x1C000000, 0xFF1B1B1F
+            self.panel_fill = 0xF0F5F5F7 if not clear else 0xA6F5F5F7
+            self.card_hover = 0x14000000
+            self.blur_tint = 0x60F5F5F5
+        self.frosted = frosted
+        # adaptive tint: clear over dark backgrounds, smokier over bright ones (dark theme), and the reverse in light
+        if not self.light:
+            self._tint_rgb = 0x16161C
+            self._tint_range = (0xEE, 0xEE) if not clear else ((0x84, 0xB4) if frosted else (0x3C, 0xA0))
+        else:
+            self._tint_rgb = 0xF7F7FA
+            self._tint_range = (0xF0, 0xF0) if not clear else ((0x96, 0xC4) if frosted else (0x40, 0xAC))
+
+    def tint(self, luma):
+        """Glass tint for a backdrop of average brightness `luma` (0..1, None if unknown)."""
+        lo, hi = self._tint_range
+        if luma is None:
+            k = 0.0
+        elif not self.light:
+            k = min(1.0, max(0.0, (luma - 0.30) / 0.50))
+        else:
+            k = min(1.0, max(0.0, (0.70 - luma) / 0.50))
+        return (int(lo + (hi - lo) * k) << 24) | self._tint_rgb
+
+
+def sample_luma(rects):
+    """Average brightness (0..1) of screen strips; used to adapt the glass tint to what's behind the dock."""
+    hdc = GetDC(None)
+    weighted, count = 0.0, 0
+    try:
+        for x, y, w, h in rects:
+            w, h = int(w), int(h)
+            if w <= 0 or h <= 0:
+                continue
+            mem = CreateCompatibleDC(hdc)
+            bmp = CreateCompatibleBitmap(hdc, w, h)
+            old = SelectObject(mem, bmp)
+            BitBlt(mem, 0, 0, w, h, hdc, int(x), int(y), 0x00CC0020)   # SRCCOPY
+            bmi = BITMAPINFO()
+            hd = bmi.bmiHeader
+            hd.biSize = sizeof(BITMAPINFOHEADER)
+            hd.biWidth, hd.biHeight, hd.biPlanes, hd.biBitCount = w, -h, 1, 32
+            buf = (c_ubyte * (w * h * 4))()
+            GetDIBits(mem, bmp, 0, h, buf, byref(bmi), 0)
+            SelectObject(mem, old)
+            DeleteObject(bmp)
+            DeleteDC(mem)
+            data = bytes(buf)
+            weighted += (0.0722 * sum(data[0::4]) + 0.7152 * sum(data[1::4]) + 0.2126 * sum(data[2::4])) / 255.0
+            count += w * h
+    finally:
+        ReleaseDC(None, hdc)
+    return weighted / count if count else None
+
+
+def set_blur(hwnd, theme):
+    """Ask DWM to blur whatever is behind the window."""
+    if theme.frosted:
+        accent = ACCENTPOLICY(4, 2, theme.blur_tint, 0)   # ACCENT_ENABLE_ACRYLICBLURBEHIND
+    else:
+        accent = ACCENTPOLICY(3, 0, 0, 0)                  # ACCENT_ENABLE_BLURBEHIND
+    data = WINCOMPATTRDATA(19, ctypes.cast(byref(accent), c_void_p), sizeof(accent))
+    try:
+        SetWindowCompositionAttribute(hwnd, byref(data))
+    except Exception as e:
+        log('blur unavailable:', e)
+
+
+# =============================================================================
+#  Live glass: Windows.UI.Composition host backdrop, clipped to any rounded shape
+#  (the DWM blur above can only be rounded by Windows itself, at a small fixed radius)
+# =============================================================================
+
+class Vector2(Structure):
+    _fields_ = [('X', c_float), ('Y', c_float)]
+
+
+class DispatcherQueueOptions(Structure):
+    _fields_ = [('dwSize', DWORD), ('threadType', c_int), ('apartmentType', c_int)]
+
+
+WS_EX_NOREDIRECTIONBITMAP = 0x00200000
+DWMWA_USE_HOSTBACKDROPBRUSH = 17
+# interface IDs and vtable slots come from Windows.UI.winmd (slot 6 = first method after IInspectable)
+COMP_IIDS = {name: guid(g) for name, g in {
+    'ICompositor': 'B403CA50-7F8C-4E83-985F-CC45060036D8',
+    'ICompositor3': 'C9DD8EF0-6EB1-4E3C-A658-675D9C64D4AB',
+    'ICompositor5': '48EA31AD-7FCD-4076-A79C-90CC4B852C9B',
+    'ICompositor6': '7A38B2BD-CEC8-4EEB-830F-D8D07AEDEBC3',
+    'ICompositorDesktopInterop': '29E691FA-4567-4DCA-B319-D0F207EB6807',
+    'ICompositionTarget': 'A1BEA8BA-D726-4663-8129-6B5E7927FFA6',
+    'IVisual': '117E202D-A859-4C89-873B-C2AA566788E3',
+    'ICompositionBrush': 'AB0D7608-30C0-40E9-B568-B60A6BD1FB46',
+    'ICompositionClip': '1CCD2A52-CFC7-4ACE-9983-146BB8EB6A3C',
+    'ICompositionGeometry': 'E985217C-6A17-4207-ABD8-5FD3DD612A9D',
+}.items()}
+
+
+class Composition:
+    """One compositor per process (it needs a DispatcherQueue on this thread, which our message loop serves)."""
+
+    def __init__(self):
+        self.ok = False
+        try:
+            combase = ctypes.WinDLL('combase')
+            coremsg = ctypes.WinDLL('CoreMessaging')
+            create_dq = fn(coremsg, 'CreateDispatcherQueueController', HRESULT, DispatcherQueueOptions,
+                           POINTER(c_void_p))
+            make_hstring = fn(combase, 'WindowsCreateString', HRESULT, wt.LPCWSTR, ctypes.c_uint32, POINTER(c_void_p))
+            activate = fn(combase, 'RoActivateInstance', HRESULT, c_void_p, POINTER(c_void_p))
+            self.dq = c_void_p()
+            hr = create_dq(DispatcherQueueOptions(sizeof(DispatcherQueueOptions), 2, 0), byref(self.dq))  # this thread
+            if hr != 0:
+                raise OSError('DispatcherQueue %x' % (hr & 0xFFFFFFFF))
+            name = 'Windows.UI.Composition.Compositor'
+            hs = c_void_p()
+            make_hstring(name, len(name), byref(hs))
+            self.insp = c_void_p()
+            hr = activate(hs, byref(self.insp))
+            if hr != 0 or not self.insp:
+                raise OSError('Compositor %x' % (hr & 0xFFFFFFFF))
+            self.c1 = self.qi(self.insp, 'ICompositor')
+            self.c3 = self.qi(self.insp, 'ICompositor3')
+            self.c5 = self.qi(self.insp, 'ICompositor5')
+            self.c6 = self.qi(self.insp, 'ICompositor6')
+            self.interop = self.qi(self.insp, 'ICompositorDesktopInterop')
+            self.ok = True
+        except Exception as e:
+            log('live glass unavailable, using the standard blur:', e)
+
+    @staticmethod
+    def qi(obj, name):
+        out = c_void_p()
+        hr = vtcall(obj, 0, (POINTER(GUID), POINTER(c_void_p)), byref(COMP_IIDS[name]), byref(out))
+        if hr != 0 or not out:
+            raise OSError('%s unavailable (%x)' % (name, hr & 0xFFFFFFFF))
+        return out
+
+    @staticmethod
+    def call(obj, slot, types, *args):
+        hr = vtcall(obj, slot, types, *args)
+        if hr != 0:
+            raise OSError('composition call %d failed (%x)' % (slot, hr & 0xFFFFFFFF))
+
+    def backdrop(self, hwnd):
+        if not self.ok:
+            return None
+        try:
+            return Backdrop(self, hwnd)
+        except Exception as e:
+            log('live glass failed for a window:', e)
+            return None
+
+
+class Backdrop:
+    """A window-sized sprite painted with the blurred desktop behind it, clipped to a rounded rectangle."""
+
+    def __init__(self, comp, hwnd):
+        q, call = comp.qi, comp.call
+        dwm_set(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, 1)
+        target = c_void_p()
+        call(comp.interop, 3, (HWND, BOOL, POINTER(c_void_p)), hwnd, True, byref(target))   # CreateDesktopWindowTarget
+        self.target = q(target, 'ICompositionTarget')
+        sprite = c_void_p()
+        call(comp.c1, 22, (POINTER(c_void_p),), byref(sprite))                  # CreateSpriteVisual
+        brush = c_void_p()
+        call(comp.c3, 6, (POINTER(c_void_p),), byref(brush))                    # CreateHostBackdropBrush
+        call(sprite, 7, (c_void_p,), q(brush, 'ICompositionBrush'))            # ISpriteVisual.put_Brush
+        self.visual = q(sprite, 'IVisual')
+        self.geom = c_void_p()
+        call(comp.c5, 20, (POINTER(c_void_p),), byref(self.geom))               # CreateRoundedRectangleGeometry
+        clip = c_void_p()
+        call(comp.c6, 7, (c_void_p, POINTER(c_void_p)), q(self.geom, 'ICompositionGeometry'), byref(clip))
+        call(self.visual, 15, (c_void_p,), q(clip, 'ICompositionClip'))        # IVisual.put_Clip
+        call(self.target, 7, (c_void_p,), self.visual)                          # ICompositionTarget.put_Root
+        self.keep = (target, sprite, brush, clip)
+        self.call = call
+        self.shape = None
+
+    def set_shape(self, w, h, r):
+        if self.shape == (w, h, r):
+            return
+        self.shape = (w, h, r)
+        self.call(self.visual, 36, (Vector2,), Vector2(w, h))                   # IVisual.put_Size
+        self.call(self.geom, 11, (Vector2,), Vector2(w, h))                     # geometry put_Size
+        self.call(self.geom, 7, (Vector2,), Vector2(r, r))                      # geometry put_CornerRadius
+
+
+def apply_menu_theme(light):
+    if not uxtheme:
+        return
+    try:
+        set_mode = uxtheme[135]
+        set_mode.restype, set_mode.argtypes = c_int, [c_int]
+        set_mode(3 if light else 2)   # ForceLight / ForceDark
+        flush = uxtheme[136]
+        flush.restype, flush.argtypes = None, []
+        flush()
+    except Exception:
+        pass
+
+
+# =============================================================================
+#  System status: network, volume, battery, clock
+# =============================================================================
+
+class DOT11_SSID(Structure):
+    _fields_ = [('uSSIDLength', c_ulong), ('ucSSID', c_ubyte * 32)]
+
+
+class WLAN_ASSOCIATION_ATTRIBUTES(Structure):
+    _fields_ = [('dot11Ssid', DOT11_SSID), ('dot11BssType', c_int), ('dot11Bssid', c_ubyte * 6),
+                ('dot11PhyType', c_int), ('uDot11PhyIndex', c_ulong), ('wlanSignalQuality', c_ulong),
+                ('ulRxRate', c_ulong), ('ulTxRate', c_ulong)]
+
+
+class WLAN_SECURITY_ATTRIBUTES(Structure):
+    _fields_ = [('bSecurityEnabled', BOOL), ('bOneXEnabled', BOOL), ('dot11AuthAlgorithm', c_int),
+                ('dot11CipherAlgorithm', c_int)]
+
+
+class WLAN_CONNECTION_ATTRIBUTES(Structure):
+    _fields_ = [('isState', c_int), ('wlanConnectionMode', c_int), ('strProfileName', wt.WCHAR * 256),
+                ('wlanAssociationAttributes', WLAN_ASSOCIATION_ATTRIBUTES),
+                ('wlanSecurityAttributes', WLAN_SECURITY_ATTRIBUTES)]
+
+
+class WLAN_INTERFACE_INFO(Structure):
+    _fields_ = [('InterfaceGuid', GUID), ('strInterfaceDescription', wt.WCHAR * 256), ('isState', c_int)]
+
+
+class WLAN_INTERFACE_INFO_LIST(Structure):
+    _fields_ = [('dwNumberOfItems', DWORD), ('dwIndex', DWORD), ('InterfaceInfo', WLAN_INTERFACE_INFO * 1)]
+
+
+if wlanapi:
+    WlanOpenHandle = fn(wlanapi, 'WlanOpenHandle', DWORD, DWORD, c_void_p, POINTER(DWORD), POINTER(HANDLE))
+    WlanEnumInterfaces = fn(wlanapi, 'WlanEnumInterfaces', DWORD, HANDLE, c_void_p,
+                            POINTER(POINTER(WLAN_INTERFACE_INFO_LIST)))
+    WlanQueryInterface = fn(wlanapi, 'WlanQueryInterface', DWORD, HANDLE, POINTER(GUID), c_int, c_void_p,
+                            POINTER(DWORD), POINTER(c_void_p), POINTER(c_int))
+    WlanFreeMemory = fn(wlanapi, 'WlanFreeMemory', None, c_void_p)
+
+
+class SysInfo:
+    def __init__(self):
+        self.wlan = None
+        if wlanapi:
+            h, v = HANDLE(), DWORD()
+            if WlanOpenHandle(2, None, byref(v), byref(h)) == 0:
+                self.wlan = h
+        self.nlm = self._create(CLSID_NetworkListManager, IID_INetworkListManager)
+        self.audio = self._create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator)
+        self.net = 'offline'      # wifi | ethernet | offline
+        self.ssid = ''
+        self.signal = None        # 0..100 or None if unknown
+        self.internet = False
+        self.volume = None        # 0..1, None = no device
+        self.muted = False
+        self.battery = None       # (percent, charging, saver) or None
+        self.time_s = self.date_s = self.long_date = ''
+
+    @staticmethod
+    def _create(clsid, iid):
+        p = c_void_p()
+        try:
+            if CoCreateInstance(byref(clsid), None, CLSCTX_ALL, byref(iid), byref(p)) == 0 and p:
+                return p
+        except OSError:
+            pass
+        return None
+
+    def snapshot(self):
+        return (self.net, self.ssid, self.signal, self.internet, self.volume, self.muted, self.battery,
+                self.time_s, self.date_s)
+
+    def poll_all(self):
+        self.poll_clock()
+        self.poll_volume()
+        self.poll_network()
+        self.poll_battery()
+
+    def poll_clock(self):
+        buf = ctypes.create_unicode_buffer(80)
+        GetTimeFormatEx(None, 0x2, None, None, buf, 80)       # TIME_NOSECONDS
+        self.time_s = buf.value
+        GetDateFormatEx(None, 0x1, None, None, buf, 80, None)  # DATE_SHORTDATE
+        self.date_s = buf.value
+        GetDateFormatEx(None, 0x2, None, None, buf, 80, None)  # DATE_LONGDATE
+        self.long_date = buf.value
+
+    def poll_volume(self):
+        vol, muted = None, False
+        if self.audio:
+            dev = c_void_p()
+            try:
+                if vtcall(self.audio, 4, (c_int, c_int, POINTER(c_void_p)), 0, 0, byref(dev)) == 0 and dev:
+                    ep = c_void_p()
+                    if vtcall(dev, 3, (POINTER(GUID), DWORD, c_void_p, POINTER(c_void_p)),
+                              byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, byref(ep)) == 0 and ep:
+                        f, m = c_float(), BOOL()
+                        vtcall(ep, 9, (POINTER(c_float),), byref(f))
+                        vtcall(ep, 15, (POINTER(BOOL),), byref(m))
+                        vol, muted = round(f.value, 3), bool(m.value)
+                        com_release(ep)
+            except OSError:
+                pass
+            finally:
+                com_release(dev)
+        self.volume, self.muted = vol, muted
+
+    def poll_battery(self):
+        st = SYSTEM_POWER_STATUS()
+        if not GetSystemPowerStatus(byref(st)) or st.BatteryFlag & 128 or st.BatteryFlag == 255:
+            self.battery = None
+            return
+        pct = st.BatteryLifePercent if st.BatteryLifePercent <= 100 else 100
+        charging = st.ACLineStatus == 1
+        self.battery = (int(pct), charging, st.SystemStatusFlag == 1)
+
+    def poll_network(self):
+        internet = False
+        if self.nlm:
+            conn = c_int()
+            try:
+                if vtcall(self.nlm, 13, (POINTER(c_int),), byref(conn)) == 0:
+                    internet = bool(conn.value & 0x440)   # IPv4 / IPv6 internet
+                    connected = bool(conn.value & 0x660)
+                else:
+                    connected = False
+            except OSError:
+                connected = False
+        else:
+            connected = True
+        self.internet = internet
+        wifi = self._wifi()
+        if wifi is not None:
+            self.net = 'wifi'
+            self.ssid, self.signal = wifi
+        elif internet or connected:
+            self.net, self.ssid, self.signal = 'ethernet', '', None
+        else:
+            self.net, self.ssid, self.signal = 'offline', '', None
+
+    def _wifi(self):
+        if not self.wlan:
+            return None
+        plist = POINTER(WLAN_INTERFACE_INFO_LIST)()
+        if WlanEnumInterfaces(self.wlan, None, byref(plist)) != 0 or not plist:
+            return None
+        try:
+            n = plist.contents.dwNumberOfItems
+            base = ctypes.addressof(plist.contents) + WLAN_INTERFACE_INFO_LIST.InterfaceInfo.offset
+            for i in range(n):
+                info = WLAN_INTERFACE_INFO.from_address(base + i * sizeof(WLAN_INTERFACE_INFO))
+                if info.isState != 1:   # wlan_interface_state_connected
+                    continue
+                size, data, vt_ = DWORD(), c_void_p(), c_int()
+                if WlanQueryInterface(self.wlan, byref(info.InterfaceGuid), 7, None, byref(size), byref(data),
+                                      byref(vt_)) == 0 and data:
+                    try:
+                        ca = WLAN_CONNECTION_ATTRIBUTES.from_address(data.value)
+                        aa = ca.wlanAssociationAttributes
+                        ln = min(32, aa.dot11Ssid.uSSIDLength)
+                        ssid = bytes(aa.dot11Ssid.ucSSID[:ln]).decode('utf-8', 'replace') or ca.strProfileName
+                        return ssid, int(aa.wlanSignalQuality)
+                    finally:
+                        WlanFreeMemory(data)
+                return '', None
+            return None
+        finally:
+            WlanFreeMemory(plist)
+
+
+def battery_glyph(pct, charging):
+    lvl = max(0, min(10, int(round(pct / 10.0))))
+    if charging:
+        return '\uEA93' if lvl == 10 else ('\uE83E' if lvl == 9 else chr(0xE85A + lvl))
+    return '\uE83F' if lvl == 10 else chr(0xE850 + lvl)
+
+
+def volume_glyph(vol, muted):
+    if vol is None or muted or vol <= 0.001:
+        return '\uE74F'
+    return '\uE993' if vol < 0.34 else ('\uE994' if vol < 0.67 else '\uE995')
+
+
+def wifi_glyph(signal):
+    if signal is None or signal >= 75:
+        return '\uE701'
+    return '\uE874' if signal >= 50 else ('\uE873' if signal >= 25 else '\uE872')
+
+
+# =============================================================================
+#  Windows that belong on a taskbar
+# =============================================================================
+
+SKIP_CLASSES = {
+    'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'NotifyIconOverflowWindow',
+    'TopLevelWindowForOverflowXamlIsland', 'Windows.UI.Core.CoreWindow', 'XamlExplorerHostIslandWindow',
+    'ApplicationManager_ImmersiveShellWindow', 'Shell_InputSwitchTopLevelWindow', 'EdgeUiInputTopWndClass',
+    'ForegroundStaging', 'MultitaskingViewFrame', 'Internet Explorer_Hidden',
+}
+
+
+def is_task_window(hwnd, own):
+    if hwnd in own or not IsWindowVisible(hwnd):
+        return False
+    ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    if not ex & WS_EX_APPWINDOW:
+        if ex & WS_EX_TOOLWINDOW or ex & WS_EX_NOACTIVATE or GetWindow(hwnd, GW_OWNER):
+            return False
+    if GetWindowTextLengthW(hwnd) <= 0 or is_cloaked(hwnd):
+        return False
+    return class_name(hwnd) not in SKIP_CLASSES
+
+
+def task_windows(own):
+    out = []
+
+    def cb(hwnd, _):
+        try:
+            if is_task_window(hwnd, own):
+                out.append(hwnd)
+        except Exception:
+            pass
+        return True
+
+    EnumWindows(WNDENUMPROC(cb), 0)
+    return out
+
+
+class WinInfo:
+    __slots__ = ('hwnd', 'pid', 'exe', 'aumid', 'cls', 'key', 'complete', 'born')
+
+    def __init__(self, hwnd):
+        self.hwnd = hwnd
+        self.born = time.time()
+        self.cls = class_name(hwnd)
+        self.pid = window_pid(hwnd)
+        self.exe = process_path(self.pid)
+        self.aumid = window_aumid(hwnd)
+        self.complete = bool(self.exe)
+        if self.cls == 'ApplicationFrameWindow':
+            child = FindWindowExW(hwnd, None, 'Windows.UI.Core.CoreWindow', None)
+            if child:
+                pid2 = window_pid(child)
+                self.exe = process_path(pid2) or self.exe
+                self.aumid = self.aumid or process_aumid(pid2)
+            elif not self.aumid:
+                self.complete = False
+        if not self.aumid:
+            self.aumid = process_aumid(self.pid)
+        self.key = (self.aumid or self.exe or self.cls).lower()
+
+
+class AppGroup:
+    def __init__(self, key, pin=None):
+        self.key = key
+        self.pin = pin
+        self.windows = []
+        self.aumid = ''
+        self.exe = ''
+        self.name = ''
+        self.icon = None
+        self.launch_t = 0.0
+
+
+def same_app_exe(pin_exe, win_exe):
+    """True when a window's program is the pinned one. Also matches apps that keep a small
+    launcher next to versioned folders (e.g. Gemini\\Gemini.exe -> Gemini\\app-1.2\\Gemini.exe)."""
+    if not pin_exe or not win_exe:
+        return False
+    if pin_exe == win_exe:
+        return True
+    pdir, pname = os.path.split(pin_exe)
+    wdir, wname = os.path.split(win_exe)
+    return pname == wname and wdir.startswith(pdir + '\\')
+
+
+def file_description(exe):
+    d = parsing_property(exe, PKEY_FileDescription)
+    return d.strip() if d else ''
+
+
+def app_name(aumid, exe, hwnd=None):
+    if aumid:
+        n = shell_display_name('shell:AppsFolder\\' + aumid)
+        if n and '\\' not in n and '!' not in n:
+            return n
+    if exe:
+        d = file_description(exe)
+        if d:
+            return d
+        return os.path.splitext(os.path.basename(exe))[0].capitalize()
+    return window_text(hwnd) if hwnd else 'App'
+
+
+# =============================================================================
+#  Windows taskbar control (hide while the dock runs, restore afterwards)
+# =============================================================================
+
+# Desktop and Windows' own pop-ups (Start, search, quick settings, menus): never a reason to hide the dock
+SHELL_SURFACES = {'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Windows.UI.Core.CoreWindow',
+                  'XamlExplorerHostIslandWindow', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow',
+                  'Xaml_WindowedPopupClass', '#32768', 'ControlCenterWindow'}
+
+TRAY_CLASSES = {'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'TopLevelWindowForOverflowXamlIsland',
+                'NotifyIconOverflowWindow', 'Xaml_WindowedPopupClass', '#32768'}
+
+
+class TaskbarControl:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.active = False
+        self.reveal_until = 0.0
+        self._hook = None
+        self._hook_pid = 0
+        self._proc = WINEVENTPROC(self._on_show)
+
+    @staticmethod
+    def windows():
+        out = []
+        h = FindWindowW('Shell_TrayWnd', None)
+        if h:
+            out.append(h)
+        prev = None
+        while True:
+            prev = FindWindowExW(None, prev, 'Shell_SecondaryTrayWnd', None)
+            if not prev:
+                break
+            out.append(prev)
+        return out
+
+    @staticmethod
+    def state():
+        abd = APPBARDATA()
+        abd.cbSize = sizeof(APPBARDATA)
+        return int(SHAppBarMessage(ABM_GETSTATE, byref(abd)))
+
+    @staticmethod
+    def set_state(st):
+        abd = APPBARDATA()
+        abd.cbSize = sizeof(APPBARDATA)
+        abd.hWnd = FindWindowW('Shell_TrayWnd', None)
+        abd.lParam = st
+        SHAppBarMessage(ABM_SETSTATE, byref(abd))
+
+    def engage(self):
+        if self.cfg.get('_orig_taskbar_state') is None:
+            self.cfg['_orig_taskbar_state'] = self.state()
+            save_config(self.cfg)
+        st = self.state()
+        if not st & ABS_AUTOHIDE:
+            self.set_state(st | ABS_AUTOHIDE)
+        self.active = True
+        self.enforce()
+        self.install_hook()
+
+    def release(self, handover=False):
+        self.active = False
+        self.remove_hook()
+        if handover:
+            return
+        for h in self.windows():
+            ShowWindow(h, SW_SHOWNA)
+        orig = self.cfg.pop('_orig_taskbar_state', None)
+        if orig is not None and orig != self.state():
+            self.set_state(orig)
+        save_config(self.cfg)
+
+    def revealing(self):
+        return time.time() < self.reveal_until
+
+    def reveal(self, seconds):
+        self.reveal_until = time.time() + seconds
+        for h in self.windows():
+            ShowWindow(h, SW_SHOWNA)
+
+    def enforce(self):
+        """Hide the main screen's taskbar. Other screens keep theirs (the dock lives on the main one)."""
+        if not self.active or self.revealing():
+            return
+        h = FindWindowW('Shell_TrayWnd', None)
+        if h and IsWindowVisible(h):
+            ShowWindow(h, SW_HIDE)
+
+    def install_hook(self):
+        tray = FindWindowW('Shell_TrayWnd', None)
+        if not tray:
+            return
+        pid = window_pid(tray)
+        if self._hook and pid == self._hook_pid:
+            return
+        self.remove_hook()
+        self._hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, self._proc, pid, 0, 0)
+        self._hook_pid = pid
+
+    def remove_hook(self):
+        if self._hook:
+            UnhookWinEvent(self._hook)
+        self._hook = None
+        self._hook_pid = 0
+
+    def _on_show(self, hook, event, hwnd, id_object, id_child, thread, ms):
+        try:
+            if id_object == 0 and hwnd and self.active and not self.revealing():
+                if class_name(hwnd) == 'Shell_TrayWnd':
+                    ShowWindow(hwnd, SW_HIDE)
+        except Exception:
+            pass
+
+
+# =============================================================================
+#  Menus
+# =============================================================================
+
+class Menu:
+    def __init__(self, root=None):
+        self.h = CreatePopupMenu()
+        self.root = root or self
+        if root is None:
+            self.actions = {}
+            self.next_id = 1
+            self.subs = []
+
+    def add(self, text, action, checked=False, enabled=True):
+        r = self.root
+        i = r.next_id
+        r.next_id += 1
+        r.actions[i] = action
+        flags = MF_STRING | (MF_CHECKED if checked else 0) | (0 if enabled else MF_GRAYED)
+        AppendMenuW(self.h, flags, i, text)
+
+    def sep(self):
+        AppendMenuW(self.h, MF_SEPARATOR, 0, None)
+
+    def sub(self, text):
+        m = Menu(self.root)
+        self.root.subs.append(m)
+        AppendMenuW(self.h, MF_POPUP, m.h, text)
+        return m
+
+    def run(self, owner, x, y):
+        cmd = TrackPopupMenuEx(self.h, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN | TPM_NONOTIFY,
+                               int(x), int(y), owner, None)
+        PostMessageW(owner, WM_NULL, 0, 0)
+        DestroyMenu(self.h)   # destroys sub-menus too
+        return self.actions.get(cmd)
+
+
+# =============================================================================
+#  The dock
+# =============================================================================
+
+CLS_BODY = 'GlassDockBody'
+CLS_MAIN = 'GlassDockMain'
+CLS_PREVIEW = 'GlassDockPreview'
+CLS_HELPER = 'GlassDockHelper'
+MAG_KINDS = ('start', 'search', 'taskview', 'app')
+
+
+class Item:
+    __slots__ = ('kind', 'x', 'w', 'group', 'scale', 'target')
+
+    def __init__(self, kind, x, w, group=None):
+        self.kind, self.x, self.w, self.group = kind, x, w, group
+        self.scale = self.target = 1.0
+
+    @property
+    def ident(self):
+        return self.group.key if self.group else self.kind
+
+
+class Dock:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.hinst = GetModuleHandleW(None)
+        self._proc = WNDPROC(self._wndproc)
+        cursor = LoadCursorW(None, c_void_p(32512))
+        for name in (CLS_BODY, CLS_MAIN, CLS_PREVIEW, CLS_HELPER):
+            wc = WNDCLASSEXW()
+            wc.cbSize = sizeof(WNDCLASSEXW)
+            wc.lpfnWndProc = self._proc
+            wc.hInstance = self.hinst
+            wc.hCursor = cursor
+            wc.lpszClassName = name
+            RegisterClassExW(byref(wc))
+
+        self.hwnd = self.body = None
+        self.preview = None
+        self.theme = Theme(cfg)
+        self.sys = SysInfo()
+        self.taskbar = TaskbarControl(cfg)
+        self.groups, self.group_list, self.run_order = {}, [], []
+        self.wininfo = {}
+        self.items = []
+        self.scales = {}
+        self.glyphs = {}
+        self.icon_px_cache = None
+        self.hover = self.press = None
+        self.mouse = None
+        self.tracking = False
+        self.pressing = self.dragging = False
+        self.drag_group = None
+        self.drag_x = self.drag_dx = 0.0
+        self.drag_remove = False
+        self.anim_on = False
+        self.surface = None
+        self.flashing = set()
+        self.last_fg = None
+        self.active_group = None
+        self.fs_hidden = False
+        self.luma = None          # brightness behind the dock (adaptive glass tint)
+        self.appbar_fs = False
+        self.hide_offset = self.hide_target = 0.0
+        self.hide_since = 0.0
+        self.menu_open = False
+        self.tick_n = 0
+        self.cfg_mtime = self._cfg_mtime()
+        self.pending_render = False
+        self.prev_candidate = None
+        self.appbar = False
+        self.last_rgn_size = None
+        self.win_x = self.win_y = self.win_w = self.win_h = 0
+        self.status_sig = None
+        self.quitting = False
+
+        self.WM_SHELLHOOK = RegisterWindowMessageW('SHELLHOOK')
+        self.WM_TASKBARCREATED = RegisterWindowMessageW('TaskbarCreated')
+
+        base_ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+        self.comp = Composition()
+        self.body, self.body_bd = self.make_body('GlassDock', None)
+        self.hwnd = CreateWindowExW(base_ex | WS_EX_LAYERED, CLS_MAIN, 'GlassDock', WS_POPUP,
+                                    0, 0, 1, 1, self.body, None, self.hinst, None)
+        self.helper = CreateWindowExW(WS_EX_TOOLWINDOW, CLS_HELPER, 'GlassDock menu', WS_POPUP,
+                                      0, 0, 0, 0, None, None, self.hinst, None)
+        dwm_set(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1)
+        dwm_set(self.hwnd, DWMWA_EXCLUDED_FROM_PEEK, 1)
+        dwm_set(self.hwnd, DWMWA_BORDER_COLOR, 0xFFFFFFFE)
+        dwm_set(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)
+        self.preview = Preview(self)
+        self.own = {self.body, self.hwnd, self.helper, self.preview.body, self.preview.hwnd}
+        apply_menu_theme(self.theme.light)
+        log('glass:', 'live (any corner radius)' if self.body_bd else 'standard blur (Windows corner radius)')
+
+    def make_body(self, title, owner):
+        """The blurred glass layer under the dock or a preview. Live glass (Windows.UI.Composition) can take any
+        corner radius. If that's unavailable, fall back to the DWM blur, which only Windows' own rounding clips."""
+        ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+        for live in ((True, False) if self.comp.ok else (False,)):
+            h = CreateWindowExW(ex | (WS_EX_NOREDIRECTIONBITMAP if live else 0), CLS_BODY, title, WS_POPUP,
+                                0, 0, 1, 1, owner, None, self.hinst, None)
+            dwm_set(h, DWMWA_TRANSITIONS_FORCEDISABLED, 1)
+            dwm_set(h, DWMWA_EXCLUDED_FROM_PEEK, 1)
+            dwm_set(h, DWMWA_BORDER_COLOR, 0xFFFFFFFE)
+            if live:
+                bd = self.comp.backdrop(h)
+                if bd:
+                    dwm_set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)
+                    return h, bd
+                DestroyWindow(h)
+                continue
+            dwm_set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)
+            set_blur(h, self.theme)
+            return h, None
+
+    def refresh_blur(self):
+        """Standard-blur fallback only: re-apply the blur after a theme change."""
+        if not self.body_bd:
+            set_blur(self.body, self.theme)
+        if self.preview and not self.preview.bd:
+            set_blur(self.preview.body, self.theme)
+
+    # ------------------------------------------------------------- lifecycle
+    def start(self):
+        self.sys.poll_all()
+        self.refresh_windows(layout=False)
+        self.relayout()
+        ShowWindow(self.body, SW_SHOWNOACTIVATE)
+        ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        RegisterShellHookWindow(self.hwnd)
+        self.update_appbar()
+        if self.cfg.get('hide_windows_taskbar', True):
+            self.taskbar.engage()
+        if self.cfg.get('start_with_windows'):
+            set_autostart(True)
+        SetTimer(self.hwnd, T_TICK, 1000, None)
+        if self.cfg.get('autohide'):
+            SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
+        log('GlassDock started; %d apps on the dock' % len(self.group_list))
+
+    def run(self):
+        self.start()
+        msg = wt.MSG()
+        while GetMessageW(byref(msg), None, 0, 0) > 0:
+            TranslateMessage(byref(msg))
+            DispatchMessageW(byref(msg))
+
+    def quit(self, handover=False):
+        if self.quitting:
+            return
+        self.quitting = True
+        try:
+            self.preview.hide()
+            DeregisterShellHookWindow(self.hwnd)
+            self.remove_appbar()
+            if self.taskbar.active:
+                self.taskbar.release(handover=handover)
+            else:
+                save_config(self.cfg)
+        finally:
+            for h in (self.preview.hwnd, self.preview.body, self.hwnd, self.body, self.helper):
+                try:
+                    DestroyWindow(h)
+                except Exception:
+                    pass
+            PostQuitMessage(0)
+
+    def emergency_restore(self):
+        try:
+            if self.taskbar.active:
+                self.taskbar.release()
+            self.remove_appbar()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------- metrics & layout
+    def S(self, v):
+        return v * self.scale
+
+    def update_metrics(self):
+        self.mon, self.scale = primary_monitor()
+
+    def icon_box_px(self):
+        mag = self.cfg['magnify_amount'] if self.cfg.get('magnify') else 0.0
+        return int(math.ceil(self.cfg['icon_size'] * self.scale * (1 + mag))) + 2
+
+    def rebuild_glyphs(self):
+        for img in self.glyphs.values():
+            img.free()
+        B = self.icon_box_px()
+        t = self.theme
+        self.glyphs = {
+            'start': start_logo(B),
+            'search': glyph_icon('\uE721', B, t.text, 0.5),
+            'taskview': glyph_icon('\uE7C4', B, t.text, 0.5),
+        }
+
+    def status_parts(self):
+        s, t, si = self.scale, self.theme, self.sys
+        parts = [('net', 20 * s), ('vol', 20 * s)]
+        if si.battery:
+            parts.append(('bat', 20 * s))
+            if self.cfg.get('show_battery_percent', True):
+                w, _ = measure('%d%%' % si.battery[0], font('ui', 12 * s))
+                parts.append(('pct', w + 2 * s))
+        return parts
+
+    def relayout(self):
+        self.update_metrics()
+        s, cfg = self.scale, self.cfg
+        icon = max(18, min(64, int(cfg.get('icon_size', 30))))
+        cfg['icon_size'] = icon
+        if self.icon_px_cache != (icon, s, cfg.get('magnify'), cfg.get('magnify_amount')):
+            self.icon_px_cache = (icon, s, cfg.get('magnify'), cfg.get('magnify_amount'))
+            for g in self.group_list:
+                if g.icon:
+                    g.icon.free()
+                    g.icon = None
+            self.rebuild_glyphs()
+        self.icon_px = icon * s
+        self.body_h = int(round((icon + 20) * s))
+        self.icon_top = 8.5 * s
+        cell = int(round((icon + 14) * s))
+        if self.body_bd:   # live glass: any radius (Mac-like by default)
+            self.radius = min(self.body_h / 2.0, max(4.0, float(cfg.get('corner_radius', 18))) * s)
+        else:              # standard blur: must equal Windows' rounded corner, which clips that blur
+            self.radius = DWM_CORNER_EPX * s
+        pad = int(round(6 * s))
+        sep = int(round(13 * s))
+
+        old = {it.ident: (it.scale, it.target) for it in self.items}
+        items = []
+        x = pad
+
+        def add(kind, w, group=None):
+            nonlocal x
+            it = Item(kind, x, int(round(w)), group)
+            if it.ident in old:
+                it.scale, it.target = old[it.ident]
+            items.append(it)
+            x += it.w
+
+        add('start', cell)
+        if cfg.get('show_search', True):
+            add('search', cell)
+        if cfg.get('show_taskview'):
+            add('taskview', cell)
+        if self.group_list:
+            add('sep', sep)
+            for g in self.group_list:
+                add('app', cell, g)
+        add('sep', sep)
+        add('tray', 24 * s)
+        status_w = sum(w for _, w in self.status_parts()) + 6 * s * (len(self.status_parts()) - 1) + 20 * s
+        add('status', status_w)
+        si = self.sys
+        tw, _ = measure(si.time_s, font('ui', 12.5 * s))
+        dw, _ = measure(si.date_s, font('ui', 11.5 * s)) if cfg.get('show_date', True) else (0, 0)
+        add('clock', max(tw, dw) + 22 * s)
+        self.items = items
+        self.body_w = x + pad
+        self.status_sig = (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
+                           cfg.get('show_battery_percent'), cfg.get('show_date'))
+        self.side_pad = int(round(20 * s))
+        mag = cfg['magnify_amount'] if cfg.get('magnify') else 0.0
+        self.top_extra = int(round((icon * mag + 46) * s))
+        self.margin_px = int(round(cfg.get('margin', 8) * s))
+        self.place()
+        self.update_appbar()
+        self.sample_backdrop()
+        self.render()
+
+    def place(self):
+        m = self.mon
+        bw, bh = self.body_w, self.body_h
+        bx = m.left + (m.right - m.left - bw) // 2
+        by = m.bottom - self.margin_px - bh + int(round(self.hide_offset))
+        self.bx, self.by = bx, by
+        self.win_x, self.win_y = bx - self.side_pad, by - self.top_extra
+        self.win_w = bw + 2 * self.side_pad
+        self.win_h = self.top_extra + bh + self.margin_px
+        SetWindowPos(self.body, HWND_TOPMOST, bx, by, bw, bh, SWP_NOACTIVATE)
+        if self.body_bd:
+            self.body_bd.set_shape(bw, bh, self.radius)
+
+    # ------------------------------------------------------------- appbar (reserve screen space)
+    def update_appbar(self):
+        if not self.appbar:
+            abd = APPBARDATA()
+            abd.cbSize = sizeof(APPBARDATA)
+            abd.hWnd = self.hwnd
+            abd.uCallbackMessage = WM_APPBAR
+            if SHAppBarMessage(ABM_NEW, byref(abd)):
+                self.appbar = True
+                self._appbar_key = None
+        if not self.appbar:
+            return
+        reserve = self.cfg.get('reserve_space', True) and not self.cfg.get('autohide')
+        h = (self.body_h + self.margin_px + int(round(4 * self.scale))) if reserve else 0
+        m = self.mon
+        key = (h, m.left, m.right, m.bottom)
+        if key == getattr(self, '_appbar_key', None):
+            return
+        self._appbar_key = key
+        abd = APPBARDATA()
+        abd.cbSize = sizeof(APPBARDATA)
+        abd.hWnd = self.hwnd
+        abd.uEdge = ABE_BOTTOM
+        abd.rc = wt.RECT(m.left, m.bottom - h, m.right, m.bottom)
+        SHAppBarMessage(ABM_QUERYPOS, byref(abd))
+        abd.rc.top = abd.rc.bottom - h
+        SHAppBarMessage(ABM_SETPOS, byref(abd))
+
+    def remove_appbar(self):
+        if self.appbar:
+            abd = APPBARDATA()
+            abd.cbSize = sizeof(APPBARDATA)
+            abd.hWnd = self.hwnd
+            SHAppBarMessage(ABM_REMOVE, byref(abd))
+            self.appbar = False
+
+    # ------------------------------------------------------------- apps & windows
+    def pin_info(self, pin):
+        """(aumid_lower, exe_lower) for a pin, cached on the pin dict's key."""
+        cache = getattr(self, '_pin_cache', None)
+        if cache is None:
+            cache = self._pin_cache = {}
+        k = pin_key(pin)
+        if k not in cache:
+            aumid = (pin.get('aumid') or '').strip()
+            exe = ''
+            path = pin.get('path') or ''
+            if path:
+                exe = parsing_property(path, PKEY_Link_TargetParsingPath) if path.lower().endswith('.lnk') else path
+            if not exe and aumid:
+                exe = KNOWN_EXE.get(aumid.lower()) or parsing_property('shell:AppsFolder\\' + aumid,
+                                                                      PKEY_Link_TargetParsingPath)
+            if exe and not exe.lower().endswith('.exe'):
+                exe = ''
+            cache[k] = (aumid.lower(), exe.lower())
+        return cache[k]
+
+    def refresh_windows(self, layout=True):
+        hwnds = task_windows(self.own)
+        alive = set(hwnds)
+        for h in list(self.wininfo):
+            if h not in alive:
+                del self.wininfo[h]
+        infos = []
+        now = time.time()
+        for h in hwnds:
+            wi = self.wininfo.get(h)
+            # re-read young windows: apps often set their identity a moment after the window appears
+            if wi is None or not wi.complete or now - wi.born < 20 or self.tick_n % 30 == 29:
+                born = wi.born if wi is not None else now
+                try:
+                    wi = WinInfo(h)
+                except Exception:
+                    continue
+                wi.born = born
+                self.wininfo[h] = wi
+            infos.append(wi)
+        self._last_infos = infos
+        self.flashing &= alive
+        self.build_groups(infos, layout)
+
+    def build_groups(self, infos, layout=True):
+        old_keys = [g.key for g in self.group_list]
+        pin_groups = []
+        for p in self.cfg['pins']:
+            k = pin_key(p)
+            g = self.groups.get(k) or AppGroup(k, p)
+            g.pin = p
+            g.windows = []
+            g.aumid_l, g.exe_l = self.pin_info(p)
+            g.aumid = p.get('aumid') or ''
+            g.name = p.get('name') or g.name
+            pin_groups.append(g)
+        unpinned = {}
+        for wi in infos:
+            g = None
+            el = wi.exe.lower()
+            if wi.aumid:
+                al = wi.aumid.lower()
+                g = next((pg for pg in pin_groups if pg.aumid_l and pg.aumid_l == al), None)
+                if g is None and '_crx_' not in al:
+                    # browser profiles use IDs like "Chrome.UserData.Profile2"; web apps (_crx_) stay separate
+                    g = next((pg for pg in pin_groups if pg.aumid_l and al.startswith(pg.aumid_l + '.')
+                              and (not pg.exe_l or same_app_exe(pg.exe_l, el))), None)
+                if g is None:
+                    g = next((pg for pg in pin_groups if not pg.aumid_l and same_app_exe(pg.exe_l, el)), None)
+            else:
+                g = next((pg for pg in pin_groups if same_app_exe(pg.exe_l, el)), None)
+            if g is None:
+                k = 'run:' + wi.key
+                g = unpinned.get(k)
+                if g is None:
+                    g = self.groups.get(k) or AppGroup(k)
+                    g.pin = None
+                    g.windows = []
+                    g.aumid, g.exe = wi.aumid, wi.exe
+                    unpinned[k] = g
+            g.windows.append(wi.hwnd)
+            if not g.exe:
+                g.exe = wi.exe
+        for k in unpinned:
+            if k not in self.run_order:
+                self.run_order.append(k)
+        self.run_order = [k for k in self.run_order if k in unpinned]
+        groups = pin_groups + [unpinned[k] for k in self.run_order]
+        for g in groups:
+            if not g.name:
+                g.name = app_name(g.aumid, g.exe, g.windows[0] if g.windows else None)
+            if g.launch_t and (g.windows or time.time() - g.launch_t > 8):
+                g.launch_t = 0.0
+        dropped = set(self.groups) - {g.key for g in groups}
+        for k in dropped:
+            g = self.groups[k]
+            if g.icon:
+                g.icon.free()
+        self.groups = {g.key: g for g in groups}
+        self.group_list = groups
+        self.update_active(render=False)
+        if self.hover and self.hover.group and self.hover.group.key not in self.groups:
+            self.hover = None
+        if layout:
+            if [g.key for g in groups] != old_keys:
+                self.relayout()
+            else:
+                self.request_render()
+
+    def update_active(self, render=True):
+        fg = GetForegroundWindow()
+        if fg and fg not in self.own:
+            self.last_fg = GetAncestor(fg, GA_ROOTOWNER) or fg
+        a = None
+        if self.last_fg:
+            for g in self.group_list:
+                if self.last_fg in g.windows:
+                    a = g
+                    break
+        changed = a is not self.active_group
+        self.active_group = a
+        if changed and render:
+            self.request_render()
+
+    def group_icon(self, g):
+        if g.icon is not None:
+            return g.icon
+        B = self.icon_box_px()
+        sources = []
+        if g.pin:
+            if g.pin.get('icon'):
+                sources.append(g.pin['icon'])
+            if g.pin.get('aumid'):
+                sources.append('shell:AppsFolder\\' + g.pin['aumid'])
+            if g.pin.get('path'):
+                sources.append(g.pin['path'])
+        if g.aumid:
+            sources.append('shell:AppsFolder\\' + g.aumid)
+        if g.exe and '\\windowsapps\\' not in g.exe.lower():
+            sources.append(g.exe)
+        img = None
+        for src in sources:
+            img = shell_image(src, B)
+            if img:
+                break
+        if img is None:
+            for h in g.windows:
+                hi = window_hicon(h)
+                if hi:
+                    img = hicon_to_img(hi, B)
+                    if img:
+                        break
+        if img is None:
+            img = letter_icon(g.name, B)
+        g.icon = img
+        return img
+
+    # ------------------------------------------------------------- actions
+    def launch(self, g):
+        p = g.pin or {}
+        ok = False
+        if p.get('path'):
+            ok = shell_open(p['path'], p.get('args'))
+        elif p.get('aumid') or g.aumid:
+            ok = shell_open('shell:AppsFolder\\' + (p.get('aumid') or g.aumid))
+        elif g.exe:
+            ok = shell_open(g.exe)
+        if ok:
+            g.launch_t = time.time()
+            self.start_anim()
+
+    def activate(self, hwnd):
+        """Bring a window to the front. A minimized window comes back the way it was: maximized if it was
+        maximized, otherwise at its normal size."""
+        try:
+            AllowSetForegroundWindow(window_pid(hwnd))
+        except OSError:
+            pass
+        was_minimized = bool(IsIconic(hwnd))
+        if was_minimized:
+            wp = WINDOWPLACEMENT()
+            wp.length = sizeof(wp)
+            to_max = GetWindowPlacement(hwnd, byref(wp)) and (wp.flags & WPF_RESTORETOMAXIMIZED)
+            # SW_SHOWMAXIMIZED can't be undone by a second restore (SW_RESTORE on a maximized window shrinks it)
+            ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED if to_max else SW_RESTORE)
+        if not SetForegroundWindow(hwnd):
+            fg = GetForegroundWindow()
+            ft = GetWindowThreadProcessId(fg, None) if fg else 0
+            me = GetCurrentThreadId()
+            if ft and ft != me:
+                AttachThreadInput(me, ft, True)
+                SetForegroundWindow(hwnd)
+                AttachThreadInput(me, ft, False)
+            # last resort for windows that are already open (it would restore a minimized one at the wrong size)
+            if not was_minimized and GetForegroundWindow() != hwnd:
+                SwitchToThisWindow(hwnd, True)
+            fg_now = GetForegroundWindow()
+            if fg_now != hwnd and not was_minimized:   # a minimized one comes forward a moment later, by itself
+                log('activate: %x not in front; foreground is %s' % (hwnd, class_name(fg_now) if fg_now else None))
+        self.last_fg = hwnd
+        self.flashing.discard(hwnd)
+        self.update_active()
+
+    def click_app(self, g):
+        wins = [h for h in g.windows if IsWindow(h)]
+        if not wins:
+            self.launch(g)
+            return
+        fg = GetForegroundWindow()
+        if fg in self.own or not fg:
+            fg = self.last_fg
+        fg = GetAncestor(fg, GA_ROOTOWNER) or fg if fg else fg
+        if fg in wins and not IsIconic(fg):
+            if len(wins) == 1:
+                PostMessageW(fg, WM_SYSCOMMAND, SC_MINIMIZE, 0)
+                self.last_fg = None
+                self.active_group = None
+                self.request_render()
+            else:
+                self.activate(wins[-1])   # cycle through the app's windows
+        else:
+            self.activate(wins[0])
+
+    def click(self, it):
+        k = it.kind
+        if k == 'start':
+            press_keys(VK_LWIN)
+        elif k == 'search':
+            press_keys(VK_LWIN, ord('S'))
+        elif k == 'taskview':
+            press_keys(VK_LWIN, VK_TAB)
+        elif k == 'app':
+            self.click_app(it.group)
+        elif k == 'tray':
+            self.open_tray()
+        elif k == 'status':
+            press_keys(VK_LWIN, ord('A'))
+        elif k == 'clock':
+            press_keys(VK_LWIN, ord('N'))
+
+    def open_tray(self):
+        """Show the real taskbar for a moment and open its hidden-icons area."""
+        self.tray_prev = self.last_fg
+        self.taskbar.reveal(3.0)
+        press_keys(VK_LWIN, ord('B'))
+        SetTimer(self.hwnd, T_TRAYKEY, 180, None)
+        SetTimer(self.hwnd, T_TRAY, 250, None)
+
+    def on_tray_timer(self):
+        if not self.taskbar.active:
+            KillTimer(self.hwnd, T_TRAY)
+            return
+        fg = GetForegroundWindow()
+        cls = class_name(fg) if fg else ''
+        x, y = cursor_pos()
+        busy = cls in TRAY_CLASSES and cls not in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd')
+        for name in ('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'):
+            h = FindWindowW(name, None)
+            if h and IsWindowVisible(h) and not is_cloaked(h):
+                busy = True
+        for h in TaskbarControl.windows():
+            r = window_rect(h)
+            if IsWindowVisible(h) and r.left <= x < r.right and r.top <= y < r.bottom:
+                busy = True
+        if busy:
+            self.taskbar.reveal_until = max(self.taskbar.reveal_until, time.time() + 0.8)
+        if not self.taskbar.revealing():
+            KillTimer(self.hwnd, T_TRAY)
+            self.taskbar.enforce()
+            # hand keyboard focus back to the app that had it
+            if cls in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+                prev = getattr(self, 'tray_prev', None)
+                if prev and IsWindow(prev):
+                    self.activate(prev)
+
+    # ------------------------------------------------------------- menus
+    def popup(self, menu, x=None):
+        if x is None:
+            x, _ = cursor_pos()
+        y = self.by - 8 * self.scale
+        self.menu_open = True
+        self.preview.hide()
+        self.hover = None
+        self.request_render()
+        prev = GetForegroundWindow()
+        SetForegroundWindow(self.helper)
+        try:
+            action = menu.run(self.helper, x, y)
+        finally:
+            self.menu_open = False
+        if GetForegroundWindow() in (self.helper, None) and prev and IsWindow(prev) and prev not in self.own:
+            SetForegroundWindow(prev)
+        if action:
+            try:
+                action()
+            except Exception:
+                log('menu action failed', traceback.format_exc())
+        self.request_render()
+
+    def app_menu(self, g):
+        m = Menu()
+        wins = [h for h in g.windows if IsWindow(h)]
+        if len(wins) > 1:
+            for h in wins[:15]:
+                title = window_text(h) or g.name
+                m.add((title[:60] + '\u2026') if len(title) > 60 else title, lambda h=h: self.activate(h))
+            m.sep()
+        m.add('New window' if wins else 'Open', lambda: self.launch(g))
+        if g.pin:
+            m.add('Unpin from dock', lambda: self.unpin(g))
+        else:
+            m.add('Pin to dock', lambda: self.pin(g))
+        if wins:
+            m.sep()
+            if len(wins) == 1:
+                m.add('Close window', lambda: PostMessageW(wins[0], WM_CLOSE, 0, 0))
+            else:
+                m.add('Close all windows', lambda: [PostMessageW(h, WM_CLOSE, 0, 0) for h in wins])
+        return m
+
+    def status_menu(self):
+        m = Menu()
+        m.add('Network & internet settings', lambda: shell_open('ms-settings:network'))
+        m.add('Wi-Fi networks', lambda: shell_open('ms-availablenetworks:'))
+        m.add('Bluetooth & devices', lambda: shell_open('ms-settings:bluetooth'))
+        m.sep()
+        m.add('Sound settings', lambda: shell_open('ms-settings:sound'))
+        m.add('Volume mixer', lambda: shell_open('ms-settings:apps-volume'))
+        m.add('Mute / unmute', lambda: press_keys(VK_VOLUME_MUTE))
+        m.sep()
+        m.add('Power & battery', lambda: shell_open('ms-settings:batterysaver'))
+        m.add('Quick settings', lambda: press_keys(VK_LWIN, ord('A')))
+        return m
+
+    def clock_menu(self):
+        m = Menu()
+        m.add('Calendar & notifications', lambda: press_keys(VK_LWIN, ord('N')))
+        m.add('Adjust date and time', lambda: shell_open('ms-settings:dateandtime'))
+        m.add('Notification settings', lambda: shell_open('ms-settings:notifications'))
+        m.sep()
+        m.add('Show desktop', lambda: press_keys(VK_LWIN, ord('D')))
+        return m
+
+    def dock_menu(self):
+        c = self.cfg
+        m = Menu()
+        m.add('Task Manager', lambda: shell_open('taskmgr.exe'))
+        m.add('Windows Settings', lambda: shell_open('ms-settings:'))
+        m.add('Show desktop', lambda: press_keys(VK_LWIN, ord('D')))
+        m.add('Show hidden tray icons', self.open_tray)
+        m.sep()
+        size = m.sub('Icon size')
+        for label, v in (('Small', 24), ('Medium', 30), ('Large', 36), ('Extra large', 44)):
+            size.add(label, lambda v=v: self.set_opt('icon_size', v), checked=c['icon_size'] == v)
+        look = m.sub('Appearance')
+        for label, v in (('Follow Windows', 'auto'), ('Dark glass', 'dark'), ('Light glass', 'light')):
+            look.add(label, lambda v=v: self.set_opt('theme', v), checked=c.get('theme') == v)
+        look.sep()
+        look.add('Frosted glass (less see-through)', lambda: self.toggle('frosted'), checked=c.get('frosted'))
+        look.sep()
+        live = self.body_bd is not None
+        for label, v in (('Corners: subtle', 8), ('Corners: rounded', 13), ('Corners: Mac-like', 18),
+                         ('Corners: pill', 99)):
+            look.add(label, lambda v=v: self.set_opt('corner_radius', v),
+                     checked=live and c.get('corner_radius', 18) == v, enabled=live)
+        btn = m.sub('Buttons')
+        btn.add('Search', lambda: self.toggle('show_search'), checked=c.get('show_search'))
+        btn.add('Task View', lambda: self.toggle('show_taskview'), checked=c.get('show_taskview'))
+        btn.add('Battery percentage', lambda: self.toggle('show_battery_percent'), checked=c.get('show_battery_percent'))
+        btn.add('Date under the time', lambda: self.toggle('show_date'), checked=c.get('show_date'))
+        m.add('Magnify icons on hover', lambda: self.toggle('magnify'), checked=c.get('magnify'))
+        m.add('Show app names on hover', lambda: self.toggle('labels'), checked=c.get('labels'))
+        m.add('Window previews on hover', lambda: self.toggle('previews'), checked=c.get('previews'))
+        m.add('Auto-hide when a window needs the space', lambda: self.toggle('autohide'), checked=c.get('autohide'))
+        m.add('Keep windows above the dock (rearranges desktop icons)', lambda: self.toggle('reserve_space'),
+              checked=c.get('reserve_space'), enabled=not c.get('autohide'))
+        m.add('Hide the Windows taskbar', lambda: self.toggle('hide_windows_taskbar'),
+              checked=c.get('hide_windows_taskbar'))
+        m.add('Start with Windows', lambda: self.toggle('start_with_windows'), checked=c.get('start_with_windows'))
+        m.add('Edit settings file\u2026', lambda: subprocess.Popen(['notepad.exe', CONFIG_PATH]))
+        m.sep()
+        m.add('Restart dock', self.restart)
+        m.add('Quit dock (bring back the taskbar)', self.quit)
+        return m
+
+    def set_opt(self, key, value):
+        self.cfg[key] = value
+        self.apply_config()
+
+    def toggle(self, key):
+        self.set_opt(key, not self.cfg.get(key))
+
+    def pin(self, g):
+        p = {'name': g.name}
+        if g.aumid and shell_item_exists('shell:AppsFolder\\' + g.aumid):
+            p['aumid'] = g.aumid
+        elif g.exe:
+            p['path'] = g.exe
+        else:
+            return
+        self.cfg['pins'].append(p)
+        self.apply_config()
+
+    def unpin(self, g):
+        self.cfg['pins'] = [p for p in self.cfg['pins'] if pin_key(p) != g.key]
+        self.apply_config()
+
+    def apply_config(self):
+        save_config(self.cfg)
+        self.cfg_mtime = self._cfg_mtime()
+        self.theme = Theme(self.cfg)
+        self.refresh_blur()
+        apply_menu_theme(self.theme.light)
+        self.icon_px_cache = None
+        self._pin_cache = {}
+        if self.cfg.get('hide_windows_taskbar', True):
+            if not self.taskbar.active:
+                self.taskbar.engage()
+        elif self.taskbar.active:
+            self.taskbar.release()
+            self.cfg = self.taskbar.cfg
+        set_autostart(bool(self.cfg.get('start_with_windows')))
+        if self.cfg.get('autohide'):
+            SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
+        else:
+            KillTimer(self.hwnd, T_AUTOHIDE)
+            self.hide_target = 0.0
+            if self.hide_offset:
+                self.start_anim()
+        self.refresh_windows(layout=False)
+        self.relayout()
+
+    def restart(self):
+        pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+        subprocess.Popen([pyw if os.path.exists(pyw) else sys.executable, SCRIPT])
+
+    def _cfg_mtime(self):
+        try:
+            return os.path.getmtime(CONFIG_PATH)
+        except OSError:
+            return 0
+
+    def check_config_file(self):
+        mt = self._cfg_mtime()
+        if mt and mt != self.cfg_mtime:
+            self.cfg_mtime = mt
+            if mt == _saved_mtime[0]:
+                return   # our own save
+            try:
+                with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                cfg = dict(DEFAULTS)
+                cfg.update(data)
+                if not isinstance(cfg.get('pins'), list):
+                    cfg['pins'] = self.cfg['pins']
+                self.cfg.clear()
+                self.cfg.update(cfg)
+                self.apply_config()
+                log('settings reloaded')
+            except Exception as e:
+                log('settings file has an error, ignoring:', e)
+
+    # ------------------------------------------------------------- animation
+    def start_anim(self):
+        if not self.anim_on:
+            self.anim_on = True
+            SetTimer(self.hwnd, T_ANIM, 15, None)
+
+    def request_render(self):
+        if not self.pending_render:
+            self.pending_render = True
+            PostMessageW(self.hwnd, WM_APP_RENDER, 0, 0)
+
+    def update_targets(self):
+        mag = self.cfg['magnify_amount'] if self.cfg.get('magnify') else 0.0
+        active = self.mouse is not None and not self.dragging and not self.menu_open and mag > 0
+        mx = (self.mouse[0] - self.side_pad) if active else 0
+        radius = (self.icon_px + 14 * self.scale) * 2.3
+        for it in self.items:
+            if active and it.kind in MAG_KINDS:
+                d = abs(mx - (it.x + it.w / 2.0))
+                f = 0.5 * (1 + math.cos(math.pi * min(1.0, d / radius)))
+                it.target = 1.0 + mag * f
+            else:
+                it.target = 1.0
+        self.start_anim()
+
+    def on_anim(self):
+        busy = False
+        for it in self.items:
+            d = it.target - it.scale
+            if abs(d) > 0.002:
+                it.scale += d * 0.32
+                busy = True
+            else:
+                it.scale = it.target
+        if any(g.launch_t for g in self.group_list):
+            busy = True
+            now = time.time()
+            for g in self.group_list:
+                if g.launch_t and now - g.launch_t > 8:
+                    g.launch_t = 0.0
+        if any(g for g in self.group_list if g.windows and any(h in self.flashing for h in g.windows)):
+            busy = True
+        d = self.hide_target - self.hide_offset
+        if abs(d) > 0.5:
+            self.hide_offset += d * 0.28
+            busy = True
+            self.place()
+        elif self.hide_offset != self.hide_target:
+            self.hide_offset = self.hide_target
+            self.place()
+            if self.hide_target == 0.0:
+                self.sample_backdrop()      # just slid up: match the tint to what's behind it now
+        self.render()
+        if not busy:
+            self.anim_on = False
+            KillTimer(self.hwnd, T_ANIM)
+
+    # ------------------------------------------------------------- drawing
+    def render(self):
+        self.pending_render = False
+        if not self.hwnd or self.quitting:
+            return
+        s, t = self.scale, self.theme
+        W, H = self.win_w, self.win_h
+        if self.surface is None or (self.surface.w, self.surface.h) != (W, H):
+            if self.surface:
+                self.surface.free()
+            self.surface = Surface(W, H)
+        c = self.surface.c
+        c.clear()
+        bx, by, bw, bh, r = self.side_pad, self.top_extra, self.body_w, self.body_h, self.radius
+        self.draw_glass(c, bx, by, bw, bh, r)
+        now = time.time()
+        for it in self.items:
+            if self.dragging and it.group is self.drag_group:
+                continue
+            self.draw_item(c, it, bx, by, now)
+        if self.dragging:
+            self.draw_drag(c, bx, by)
+        elif self.hover and self.cfg.get('labels', True) and not self.pressing and not self.menu_open \
+                and not (self.preview.visible and self.hover.kind == 'app'):
+            self.draw_label(c, self.hover, bx, by)
+        self.surface.present(self.hwnd, self.win_x, self.win_y)
+
+    def sample_backdrop(self):
+        """Measure how bright the area around the dock is, so the glass tint keeps icons and text readable."""
+        if not self.body_bd or self.fs_hidden or self.hide_offset > 2 or not self.win_w:
+            return
+        try:
+            luma = sample_luma([(self.win_x, self.win_y - 3, self.win_w, 2),
+                                (self.win_x - 3, self.by, 2, self.body_h),
+                                (self.win_x + self.win_w + 1, self.by, 2, self.body_h)])
+        except Exception:
+            return
+        if luma is not None and (self.luma is None or abs(luma - self.luma) > 0.04):
+            self.luma = luma
+            self.request_render()
+
+    def draw_glass(self, c, bx, by, bw, bh, r):
+        """The glass slab: soft shadow, light tint over the live blur, gloss on the upper half,
+        a bright edge that catches the light from above, and a fine dark outline for definition."""
+        s, t = self.scale, self.theme
+        c.ring_shadow(bx, by, bw, bh, r, s, 1.25, not t.light)
+        c.fill_rrect(bx, by, bw, bh, r, t.tint(self.luma) if self.body_bd else t.fill)
+        c.fill_rrect_gradient(bx, by, bw, bh, r, t.glaze_top, t.glaze_bottom)
+        c.clip_rrect(bx, by, bw, bh, r)
+        c.fill_rrect_gradient(bx, by, bw, bh * 0.52, 0.1, t.sheen_a, t.sheen_b)
+        c.reset_clip()
+        rim = max(1.0, 0.8 * s)
+        c.stroke_rrect_gradient(bx + rim / 2, by + rim / 2, bw - rim, bh - rim, max(0.5, r - rim / 2),
+                                t.rim_top, t.rim_bottom, rim)
+        c.stroke_rrect(bx - 0.5, by - 0.5, bw + 1, bh + 1, r + 0.5, t.outline, 1.0)
+
+    def item_image(self, it):
+        if it.kind == 'app':
+            return self.group_icon(it.group)
+        return self.glyphs.get(it.kind)
+
+    def draw_item(self, c, it, bx, by, now):
+        s, t = self.scale, self.theme
+        x0 = bx + it.x
+        cx = x0 + it.w / 2.0
+        cy = by + self.body_h / 2.0
+        k = it.kind
+        hov = self.hover is it
+        pressed = hov and self.pressing and self.press is it
+        mag_on = self.cfg.get('magnify') and self.cfg.get('magnify_amount', 0) > 0
+        if hov and (k in ('tray', 'status', 'clock') or (k in MAG_KINDS and not mag_on)):
+            c.fill_rrect(x0 + 2 * s, by + 5 * s, it.w - 4 * s, self.body_h - 10 * s, 8 * s,
+                         t.pressed if pressed else t.hover)
+        if k == 'sep':
+            c.line(cx, cy - 11 * s, cx, cy + 11 * s, t.sep, max(1.0, 0.8 * s))
+        elif k in MAG_KINDS:
+            size = self.icon_px * it.scale * (0.9 if pressed else 1.0)
+            bottom = by + self.icon_top + self.icon_px
+            lift = 0.0
+            g = it.group
+            if g is not None and g.launch_t:
+                ph = (now - g.launch_t) / 0.55
+                if ph < 4:
+                    lift = abs(math.sin(ph * math.pi)) * 9 * s
+            img = self.item_image(it)
+            c.image(img, cx - size / 2.0, bottom - size - lift, size, size)
+            if g is not None and g.windows:
+                flashing = any(h in self.flashing for h in g.windows)
+                if flashing:
+                    a = 0.55 + 0.45 * math.sin(now * 6)
+                    col = (int(0xFF * a) << 24) | (t.flash & 0xFFFFFF)
+                    w = 16 * s
+                elif g is self.active_group:
+                    col, w = t.accent, 16 * s
+                else:
+                    col, w = t.dot, 6 * s
+                iy = by + self.body_h - 5.5 * s
+                c.fill_rrect(cx - w / 2.0, iy - 1.5 * s, w, 3 * s, 1.5 * s, col)
+        elif k == 'tray':
+            c.text('\uE70E', font('icon', 12 * s), t.text2, x0, cy - 12 * s, it.w, 24 * s)
+        elif k == 'status':
+            self.draw_status(c, it, x0, cy)
+        elif k == 'clock':
+            si = self.sys
+            if self.cfg.get('show_date', True):
+                c.text(si.time_s, font('ui', 12.5 * s), t.text, x0, cy - 18 * s, it.w, 18 * s, 1, 2)
+                c.text(si.date_s, font('ui', 11.5 * s), t.text2, x0, cy + 0.5 * s, it.w, 17 * s, 1, 0)
+            else:
+                c.text(si.time_s, font('ui', 13.5 * s), t.text, x0, cy - 12 * s, it.w, 24 * s)
+
+    def draw_status(self, c, it, x0, cy):
+        s, t, si = self.scale, self.theme, self.sys
+        x = x0 + 10 * s
+        gf = font('icon', 16 * s)
+        for kind, w in self.status_parts():
+            if kind == 'net':
+                if si.net == 'wifi':
+                    c.text('\uE701', gf, t.dim, x, cy - 12 * s, w, 24 * s)
+                    c.text(wifi_glyph(si.signal), gf, t.text, x, cy - 12 * s, w, 24 * s)
+                elif si.net == 'ethernet':
+                    c.text('\uE839', gf, t.text, x, cy - 12 * s, w, 24 * s)
+                else:
+                    c.text('\uF384', gf, t.text2, x, cy - 12 * s, w, 24 * s)
+            elif kind == 'vol':
+                c.text(volume_glyph(si.volume, si.muted), gf, t.text, x, cy - 12 * s, w, 24 * s)
+            elif kind == 'bat':
+                pct, charging, _ = si.battery
+                col = t.text
+                if not charging and pct <= 10:
+                    col = 0xFFFF6B6B
+                elif not charging and pct <= 20:
+                    col = 0xFFFFC83D
+                c.text(battery_glyph(pct, charging), gf, col, x, cy - 12 * s, w, 24 * s)
+            elif kind == 'pct':
+                c.text('%d%%' % si.battery[0], font('ui', 12 * s), t.text, x, cy - 12 * s, w + 4 * s, 24 * s, 0, 1)
+            x += w + 6 * s
+
+    def tooltip(self, it):
+        k, si = it.kind, self.sys
+        if k == 'app':
+            return it.group.name
+        if k == 'start':
+            return 'Start'
+        if k == 'search':
+            return 'Search'
+        if k == 'taskview':
+            return 'Task View'
+        if k == 'tray':
+            return 'Show hidden icons'
+        if k == 'clock':
+            return si.long_date
+        if k == 'status':
+            parts = []
+            if si.net == 'wifi':
+                parts.append('Wi-Fi%s' % ((': ' + si.ssid) if si.ssid else ''))
+            elif si.net == 'ethernet':
+                parts.append('Ethernet' + ('' if si.internet else ' (no internet)'))
+            else:
+                parts.append('Not connected')
+            if si.volume is None:
+                parts.append('No audio device')
+            else:
+                parts.append('Muted' if si.muted else 'Volume %d%%' % round(si.volume * 100))
+            if si.battery:
+                pct, charging, _ = si.battery
+                parts.append('Battery %d%%%s' % (pct, ' (charging)' if charging else ''))
+            return '  \u00b7  '.join(parts)
+        return ''
+
+    def draw_label(self, c, it, bx, by):
+        text = self.tooltip(it)
+        if not text:
+            return
+        if len(text) > 70:
+            text = text[:69] + '\u2026'
+        s, t = self.scale, self.theme
+        f = font('ui', 12.5 * s)
+        tw, _ = measure(text, f)
+        pw, ph = tw + 22 * s, 27 * s
+        cx = bx + it.x + it.w / 2.0
+        if it.kind in MAG_KINDS:
+            top = by + self.icon_top + self.icon_px - self.icon_px * it.scale
+        else:
+            top = by
+        y = top - 7 * s - ph
+        x = max(2 * s, min(self.win_w - pw - 2 * s, cx - pw / 2.0))
+        c.fill_rrect(x, y, pw, ph, 8 * s, t.label_bg)
+        c.stroke_rrect(x + 0.5, y + 0.5, pw - 1, ph - 1, 8 * s, t.label_border, 1.0)
+        c.text(text, f, t.label_text, x, y - 0.5 * s, pw, ph, 1, 1)
+
+    def draw_drag(self, c, bx, by):
+        s = self.scale
+        g = self.drag_group
+        size = self.icon_px * 1.12
+        cx = self.drag_x - self.drag_dx
+        y = by + self.icon_top + self.icon_px - size - 6 * s
+        c.image(self.group_icon(g), cx - size / 2, y, size, size, 0.45 if self.drag_remove else 0.92)
+        if self.drag_remove:
+            t = self.theme
+            f = font('ui', 12 * s)
+            text = 'Remove from dock'
+            tw, _ = measure(text, f)
+            pw, ph = tw + 20 * s, 25 * s
+            x = max(2 * s, min(self.win_w - pw - 2 * s, cx - pw / 2))
+            c.fill_rrect(x, y - ph - 6 * s, pw, ph, 8 * s, t.label_bg)
+            c.text(text, f, t.label_text, x, y - ph - 6 * s, pw, ph)
+
+    # ------------------------------------------------------------- input
+    def hit(self, x, y):
+        bx = x - self.side_pad
+        by = y - self.top_extra
+        if by > self.body_h + 2 * self.scale:
+            return None
+        if by < 0:
+            # only magnified icons poke above the dock
+            for it in self.items:
+                if it.kind in MAG_KINDS and it.x <= bx < it.x + it.w:
+                    if by >= -(self.icon_px * (it.scale - 1.0)) - 2 * self.scale:
+                        return it
+            return None
+        for it in self.items:
+            if it.x <= bx < it.x + it.w:
+                return None if it.kind == 'sep' else it
+        return None
+
+    def set_hover(self, it):
+        if it is self.hover:
+            return
+        self.hover = it
+        if it is not None and it.kind == 'app' and it.group.windows and self.cfg.get('previews', True) \
+                and not self.dragging and not self.menu_open:
+            self.prev_candidate = it.group
+            KillTimer(self.hwnd, T_PREV_HIDE)
+            if self.preview.visible and self.preview.group is it.group:
+                pass
+            else:
+                SetTimer(self.hwnd, T_PREV_SHOW, 90 if self.preview.visible else 520, None)
+        else:
+            KillTimer(self.hwnd, T_PREV_SHOW)
+            if self.preview.visible:
+                SetTimer(self.hwnd, T_PREV_HIDE, 320, None)
+
+    def on_mouse_move(self, x, y):
+        if not self.tracking:
+            tme = TRACKMOUSEEVENT(sizeof(TRACKMOUSEEVENT), TME_LEAVE, self.hwnd, 0)
+            TrackMouseEvent(byref(tme))
+            self.tracking = True
+        self.mouse = (x, y)
+        if self.cfg.get('autohide'):
+            self.hide_target = 0.0
+        if self.pressing and self.press is not None:
+            px, py = self.press_xy
+            if not self.dragging and self.press.kind == 'app' and self.press.group.pin \
+                    and (abs(x - px) > 7 * self.scale or abs(y - py) > 12 * self.scale):
+                self.dragging = True
+                self.drag_group = self.press.group
+                self.drag_dx = px - (self.side_pad + self.press.x + self.press.w / 2.0)
+                self.preview.hide()
+            if self.dragging:
+                self.drag_x = x
+                self.drag_remove = y < self.top_extra - 40 * self.scale
+                self.drag_reorder()
+                self.render()
+                return
+        self.set_hover(self.hit(x, y))
+        self.update_targets()
+
+    def drag_reorder(self):
+        pins = self.cfg['pins']
+        cur = next((i for i, p in enumerate(pins) if pin_key(p) == self.drag_group.key), None)
+        if cur is None:
+            return
+        centre = self.drag_x - self.drag_dx - self.side_pad
+        others = [it for it in self.items if it.kind == 'app' and it.group.pin and it.group is not self.drag_group]
+        new = sum(1 for it in others if it.x + it.w / 2.0 < centre)
+        if new != cur:
+            pins.insert(new, pins.pop(cur))
+            self.build_groups(getattr(self, '_last_infos', []), layout=False)
+            self.relayout()
+
+    def on_mouse_leave(self):
+        self.tracking = False
+        self.mouse = None
+        if not self.pressing:
+            self.set_hover(None)
+        self.update_targets()
+        self.hide_since = time.time()
+
+    def on_lbutton_down(self, x, y):
+        it = self.hit(x, y)
+        self.press = it
+        self.press_xy = (x, y)
+        self.pressing = it is not None
+        if it is not None:
+            SetCapture(self.hwnd)
+            KillTimer(self.hwnd, T_PREV_SHOW)
+            self.render()
+
+    def on_lbutton_up(self, x, y):
+        was_press, was_drag = self.press, self.dragging
+        self.pressing = False
+        self.dragging = False
+        ReleaseCapture()
+        if was_drag:
+            if self.drag_remove:
+                self.unpin(self.drag_group)
+            else:
+                save_config(self.cfg)
+                self.cfg_mtime = self._cfg_mtime()
+            self.drag_group = None
+            self.drag_remove = False
+            self.relayout()
+        else:
+            it = self.hit(x, y)
+            if it is not None and it is was_press:
+                self.preview.hide()
+                self.click(it)
+        self.press = None
+        self.on_mouse_move(x, y) if 0 <= x < self.win_w and 0 <= y < self.win_h else self.on_mouse_leave()
+        self.request_render()
+
+    def on_rbutton_up(self, x, y):
+        it = self.hit(x, y)
+        if it is None or it.kind == 'sep':
+            self.popup(self.dock_menu())
+        elif it.kind == 'app':
+            self.popup(self.app_menu(it.group))
+        elif it.kind == 'start':
+            press_keys(VK_LWIN, ord('X'))
+        elif it.kind in ('status', 'tray'):
+            self.popup(self.status_menu())
+        elif it.kind == 'clock':
+            self.popup(self.clock_menu())
+        else:
+            self.popup(self.dock_menu())
+
+    def on_mbutton_up(self, x, y):
+        it = self.hit(x, y)
+        if it is not None and it.kind == 'app':
+            self.launch(it.group)
+
+    def on_wheel(self, delta, sx, sy):
+        x, y = sx - self.win_x, sy - self.win_y
+        it = self.hit(x, y)
+        if it is not None and it.kind in ('status', 'tray', 'clock'):
+            press_keys(VK_VOLUME_UP if delta > 0 else VK_VOLUME_DOWN)
+            SetTimer(self.hwnd, T_SOON, 60, None)
+
+    # ------------------------------------------------------------- timers & events
+    def on_tick(self):
+        self.tick_n += 1
+        before = self.sys.snapshot()
+        self.sys.poll_clock()
+        self.sys.poll_volume()
+        if self.tick_n % 4 == 1:
+            self.sys.poll_network()
+        if self.tick_n % 10 == 1:
+            self.sys.poll_battery()
+        if self.tick_n % 3 == 0:
+            self.refresh_windows()
+        if self.tick_n % 2 == 0:
+            self.check_config_file()
+        self.taskbar.enforce()
+        if self.tick_n % 2 == 0:
+            self.sample_backdrop()
+        if self.tick_n % 5 == 0 and self.taskbar.active:
+            self.taskbar.install_hook()
+        self.check_fullscreen()
+        if self.sys.snapshot() != before:
+            self.status_changed()
+
+    def status_changed(self):
+        si, cfg = self.sys, self.cfg
+        sig = (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
+               cfg.get('show_battery_percent'), cfg.get('show_date'))
+        if sig != self.status_sig:
+            self.relayout()
+        else:
+            self.request_render()
+
+    def check_fullscreen(self):
+        st = c_int()
+        busy = False
+        try:
+            if SHQueryUserNotificationState(byref(st)) == 0:
+                busy = st.value in (2, 3, 4)
+        except OSError:
+            pass
+        self.set_fullscreen(busy or self.appbar_fs or self.foreground_covers_screen())
+
+    def foreground_covers_screen(self):
+        """A borderless window covering the whole screen (video, game, F11 browser) is active."""
+        fg = GetForegroundWindow()
+        if not fg or fg in self.own:
+            return False
+        if class_name(fg) in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+            return False
+        r, m = window_rect(fg), self.mon
+        if not (r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom):
+            return False
+        if IsZoomed(fg):
+            return False   # an ordinary maximized window
+        return (GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION) != WS_CAPTION
+
+    def set_fullscreen(self, fs):
+        if fs == self.fs_hidden:
+            return
+        self.fs_hidden = fs
+        if fs:
+            self.preview.hide()
+            ShowWindow(self.hwnd, SW_HIDE)
+            ShowWindow(self.body, SW_HIDE)
+        else:
+            self.place()
+            ShowWindow(self.body, SW_SHOWNOACTIVATE)
+            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+            SetWindowPos(self.body, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            self.render()
+
+    def on_autohide_timer(self):
+        if not self.cfg.get('autohide'):
+            return
+        x, y = cursor_pos()
+        m = self.mon
+        s = self.scale
+        hidden_h = float(self.body_h + self.margin_px + 6 * s)
+        in_x = self.bx - 40 * s <= x <= self.bx + self.body_w + 40 * s
+        # at the bottom edge, or (once it's up) anywhere between the dock's top and the screen's bottom
+        near = in_x and (y >= m.bottom - 2 or
+                         (self.hide_target == 0.0 and y >= m.bottom - self.margin_px - self.body_h - 6 * s))
+        over = self.mouse is not None or self.menu_open or self.preview.visible or self.pressing
+        if near or over or not self.active_window_needs_space():
+            self.hide_since = time.time()
+            if self.hide_target != 0.0:
+                self.hide_target = 0.0
+                self.start_anim()
+        elif time.time() - self.hide_since > 0.7 and self.hide_target != hidden_h:
+            self.hide_target = hidden_h
+            self.start_anim()
+
+    def active_window_needs_space(self):
+        """True when the window you're using reaches into the dock's spot (so the dock should step aside)."""
+        fg = GetForegroundWindow()
+        if not fg or fg in self.own or IsIconic(fg) or is_cloaked(fg):
+            return False
+        if class_name(fg) in SHELL_SURFACES:
+            return False
+        r = wt.RECT()
+        if DwmGetWindowAttribute(fg, 9, byref(r), sizeof(r)) != 0:   # DWMWA_EXTENDED_FRAME_BOUNDS
+            r = window_rect(fg)
+        m = self.mon
+        top = m.bottom - self.margin_px - self.body_h
+        return r.bottom > top and r.top < m.bottom and r.right > self.bx and r.left < self.bx + self.body_w
+
+    def on_shell(self, code, hwnd):
+        if code in (HSHELL_WINDOWACTIVATED, HSHELL_RUDEAPPACTIVATED):
+            if hwnd:
+                self.flashing.discard(hwnd)
+            self.update_active()
+            self.check_fullscreen()
+            SetTimer(self.hwnd, T_REFRESH, 80, None)
+        elif code == HSHELL_FLASH:
+            if hwnd and hwnd != GetForegroundWindow():
+                self.flashing.add(hwnd)
+                self.start_anim()
+        elif code in (HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HSHELL_WINDOWREPLACED, HSHELL_REDRAW):
+            SetTimer(self.hwnd, T_REFRESH, 120, None)
+
+    def on_timer(self, tid):
+        if tid == T_ANIM:
+            self.on_anim()
+        elif tid == T_TICK:
+            self.on_tick()
+        elif tid == T_REFRESH:
+            KillTimer(self.hwnd, T_REFRESH)
+            self.refresh_windows()
+        elif tid == T_AUTOHIDE:
+            self.on_autohide_timer()
+        elif tid == T_PREV_SHOW:
+            KillTimer(self.hwnd, T_PREV_SHOW)
+            it = self.hover
+            if it is not None and it.kind == 'app' and it.group is self.prev_candidate and it.group.windows \
+                    and not self.pressing and not self.menu_open:
+                self.show_preview(it)
+        elif tid == T_PREV_HIDE:
+            KillTimer(self.hwnd, T_PREV_HIDE)
+            if not self.preview.contains_cursor():
+                h = self.hover
+                if not (h is not None and h.kind == 'app' and h.group is self.preview.group):
+                    self.preview.hide()
+                    self.request_render()
+        elif tid == T_TRAY:
+            self.on_tray_timer()
+        elif tid == T_TRAYKEY:
+            KillTimer(self.hwnd, T_TRAYKEY)
+            press_keys(VK_RETURN)
+        elif tid == T_SOON:
+            KillTimer(self.hwnd, T_SOON)
+            self.sys.poll_volume()
+            self.request_render()
+
+    def show_preview(self, it):
+        cx = self.win_x + self.side_pad + it.x + it.w / 2.0
+        bottom = self.by - self.icon_px * (it.scale - 1.0) - 10 * self.scale
+        self.preview.show(it.group, cx, bottom)
+        self.request_render()
+
+    def write_state(self):
+        lines = ['GlassDock %s state at %s' % (VERSION, time.strftime('%H:%M:%S')),
+                 'memory: working set %.1f MB, private %.1f MB' % memory_mb(),
+                 'scale %.2f  dock %dx%d at (%d,%d)  hidden-for-fullscreen=%s  autohide-offset=%.0f'
+                 % (self.scale, self.body_w, self.body_h, self.bx, self.by, self.fs_hidden, self.hide_offset),
+                 'windows taskbar: hidden=%s revealing=%s' % (self.taskbar.active, self.taskbar.revealing()),
+                 'active app: %s' % (self.active_group.name if self.active_group else '-'), 'apps:']
+        for g in self.group_list:
+            lines.append('  %-28s pinned=%-5s key=%s' % (g.name[:28], bool(g.pin), g.key))
+            for h in g.windows:
+                wi = self.wininfo.get(h)
+                lines.append('      %-8x %s | aumid=%s exe=%s' % (h, window_text(h)[:50], wi.aumid if wi else '?',
+                                                                os.path.basename(wi.exe) if wi else '?'))
+        si = self.sys
+        lines.append('status: net=%s signal=%s internet=%s volume=%s muted=%s battery=%s time=%s %s'
+                     % (si.net, si.signal, si.internet, si.volume, si.muted, si.battery, si.time_s, si.date_s))
+        with open(os.path.join(APP_DIR, 'state.txt'), 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def on_explorer_restart(self):
+        log('Explorer restarted; re-applying')
+        self.appbar = False
+        self.update_appbar()
+        if self.taskbar.active:
+            self.taskbar.remove_hook()
+            self.taskbar.engage()
+
+    # ------------------------------------------------------------- window procedure
+    def _wndproc(self, hwnd, msg, wp, lp):
+        try:
+            if hwnd == self.hwnd and self.hwnd:
+                r = self.on_main(msg, wp, lp)
+            elif self.preview is not None and hwnd == self.preview.hwnd and hwnd:
+                r = self.preview.on_msg(msg, wp, lp)
+            elif msg == WM_PAINT:
+                ps = PAINTSTRUCT()
+                hdc = BeginPaint(hwnd, byref(ps))
+                FillRect(hdc, byref(ps.rcPaint), GetStockObject(4))   # black = see-through glass
+                EndPaint(hwnd, byref(ps))
+                r = 0
+            elif msg == WM_ERASEBKGND:
+                r = 1
+            elif msg == WM_MOUSEACTIVATE and hwnd != self.helper:
+                r = MA_NOACTIVATE
+            elif msg == WM_NCHITTEST and hwnd == self.body:
+                r = HTTRANSPARENT
+            else:
+                r = None
+            if r is not None:
+                return r
+        except Exception:
+            log('error:', traceback.format_exc())
+        return DefWindowProcW(hwnd, msg, wp, lp)
+
+    def on_main(self, msg, wp, lp):
+        if msg == WM_MOUSEMOVE:
+            self.on_mouse_move(lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_MOUSELEAVE:
+            self.on_mouse_leave()
+            return 0
+        if msg == WM_LBUTTONDOWN:
+            self.on_lbutton_down(lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_LBUTTONUP:
+            self.on_lbutton_up(lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_RBUTTONUP:
+            self.on_rbutton_up(lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_MBUTTONUP:
+            self.on_mbutton_up(lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_MOUSEWHEEL:
+            self.on_wheel(hi_word_signed(wp), lo_word_signed(lp), hi_word_signed(lp))
+            return 0
+        if msg == WM_CAPTURECHANGED:
+            if (self.pressing or self.dragging) and lp != self.hwnd:
+                self.pressing = self.dragging = False
+                self.drag_group = None
+                self.drag_remove = False
+                self.press = None
+                self.relayout()
+            return 0
+        if msg == WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE
+        if msg == WM_TIMER:
+            self.on_timer(wp)
+            return 0
+        if msg == WM_APP_RENDER:
+            if self.pending_render:
+                self.render()
+            return 0
+        if msg == self.WM_SHELLHOOK:
+            self.on_shell(wp, lp)
+            return 0
+        if msg == WM_APPBAR:
+            if wp == ABN_FULLSCREENAPP:
+                self.appbar_fs = bool(lp)
+                self.check_fullscreen()
+            elif wp == ABN_POSCHANGED:
+                self._appbar_key = None
+                self.update_appbar()
+            return 0
+        if msg == self.WM_TASKBARCREATED:
+            self.on_explorer_restart()
+            return 0
+        if msg == WM_SETTINGCHANGE:
+            area = ctypes.wstring_at(lp) if lp else ''
+            if area in ('ImmersiveColorSet', 'intl') or wp == 0x2F:
+                if area == 'ImmersiveColorSet':
+                    self.theme = Theme(self.cfg)
+                    self.refresh_blur()
+                    apply_menu_theme(self.theme.light)
+                    self.icon_px_cache = None
+                if area == 'intl':
+                    self.sys.poll_clock()
+                if wp != 0x2F:
+                    self.relayout()
+            return 0
+        if msg in (WM_DISPLAYCHANGE, WM_DPICHANGED):
+            self.icon_px_cache = None
+            self.relayout()
+            return 0
+        if msg == WM_APP_HANDOVER:
+            self.quit(handover=True)
+            return 0
+        if msg == WM_APP_STATE:
+            self.write_state()
+            return 1
+        if msg == WM_CLOSE:
+            self.quit()
+            return 0
+        if msg == WM_QUERYENDSESSION:
+            return 1
+        if msg == WM_ENDSESSION:
+            if wp:
+                self.emergency_restore()
+            return 0
+        return None
+
+
+# =============================================================================
+#  Window previews (live thumbnails above an app icon)
+# =============================================================================
+
+class Preview:
+    def __init__(self, dock):
+        self.d = dock
+        ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+        self.body, self.bd = dock.make_body('GlassDock preview', dock.hwnd)
+        self.hwnd = CreateWindowExW(ex | WS_EX_LAYERED, CLS_PREVIEW, 'GlassDock preview', WS_POPUP,
+                                    0, 0, 1, 1, self.body, None, dock.hinst, None)
+        dwm_set(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1)
+        dwm_set(self.hwnd, DWMWA_EXCLUDED_FROM_PEEK, 1)
+        dwm_set(self.hwnd, DWMWA_BORDER_COLOR, 0xFFFFFFFE)
+        dwm_set(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)
+        self.visible = False
+        self.group = None
+        self.cards = []      # (hwnd, x, y, w, h, thumb_rect, close_rect, minimized)
+        self.thumbs = []
+        self.hover = -1
+        self.hover_close = False
+        self.pressed = -1
+        self.tracking = False
+        self.surface = None
+        self.x = self.y = self.w = self.h = 0
+
+    def radius(self):
+        s = self.d.scale
+        return min(self.h / 2.0, 14 * s) if self.bd else DWM_CORNER_EPX * s
+
+    def contains_cursor(self):
+        if not self.visible:
+            return False
+        x, y = cursor_pos()
+        return self.x <= x < self.x + self.w and self.y <= y < self.y + self.h
+
+    def clear_thumbs(self):
+        for th in self.thumbs:
+            try:
+                DwmUnregisterThumbnail(th)
+            except OSError:
+                pass
+        self.thumbs = []
+
+    def show(self, group, cx, bottom):
+        d = self.d
+        s = d.scale
+        wins = [h for h in group.windows if IsWindow(h)][:8]
+        if not wins:
+            self.hide()
+            return
+        self.clear_thumbs()
+        self.group = group
+        n = len(wins)
+        pad, gap, title_h = 8 * s, 6 * s, 30 * s
+        card_w, thumb_h = 226 * s, 128 * s
+        m = d.mon
+        avail = (m.right - m.left) - 40 * s
+        total_w = n * card_w + (n - 1) * gap + 2 * pad
+        if total_w > avail:
+            f = avail / total_w
+            card_w *= f
+            thumb_h *= f
+            total_w = avail
+        card_h = title_h + thumb_h + 6 * s
+        total_h = card_h + 2 * pad
+        self.w, self.h = int(math.ceil(total_w)), int(math.ceil(total_h))
+        self.x = int(max(m.left + 8 * s, min(m.right - self.w - 8 * s, cx - self.w / 2.0)))
+        self.y = int(bottom - self.h)
+        self.cards = []
+        for i, h in enumerate(wins):
+            x = pad + i * (card_w + gap)
+            y = pad
+            tx, ty, tw, th = x + 6 * s, y + title_h, card_w - 12 * s, thumb_h
+            close = (x + card_w - 30 * s, y + 3 * s, 26 * s, 24 * s)
+            minimized = bool(IsIconic(h))
+            rect = None
+            if not minimized:
+                hth = HANDLE()
+                if DwmRegisterThumbnail(self.hwnd, h, byref(hth)) == 0 and hth:
+                    self.thumbs.append(hth)
+                    sz = wt.SIZE()
+                    DwmQueryThumbnailSourceSize(hth, byref(sz))
+                    sw, sh = max(1, sz.cx), max(1, sz.cy)
+                    k = min(tw / sw, th / sh)
+                    dw, dh = sw * k, sh * k
+                    rx, ry = tx + (tw - dw) / 2.0, ty + (th - dh) / 2.0
+                    rect = (int(rx), int(ry), int(rx + dw), int(ry + dh))
+                    props = DWM_THUMBNAIL_PROPERTIES()
+                    props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | \
+                        DWM_TNP_SOURCECLIENTAREAONLY
+                    props.rcDestination = wt.RECT(*rect)
+                    props.opacity = 255
+                    props.fVisible = True
+                    props.fSourceClientAreaOnly = False
+                    DwmUpdateThumbnailProperties(hth, byref(props))
+            self.cards.append((h, x, y, card_w, card_h, (tx, ty, tw, th), close, minimized or rect is None))
+        self.hover = -1
+        self.render()
+        SetWindowPos(self.body, HWND_TOPMOST, self.x, self.y, self.w, self.h, SWP_NOACTIVATE)
+        if self.bd:
+            self.bd.set_shape(self.w, self.h, self.radius())
+        if not self.visible:
+            ShowWindow(self.body, SW_SHOWNOACTIVATE)
+            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        self.visible = True
+
+    def hide(self):
+        self.clear_thumbs()
+        if self.visible:
+            ShowWindow(self.hwnd, SW_HIDE)
+            ShowWindow(self.body, SW_HIDE)
+        self.visible = False
+        self.group = None
+        self.cards = []
+
+    def render(self):
+        d, s, t = self.d, self.d.scale, self.d.theme
+        if self.surface is None or (self.surface.w, self.surface.h) != (self.w, self.h):
+            if self.surface:
+                self.surface.free()
+            self.surface = Surface(self.w, self.h)
+        c = self.surface.c
+        c.clear()
+        r = self.radius()
+        c.fill_rrect(0, 0, self.w, self.h, r, t.panel_fill)
+        c.fill_rrect_gradient(0, 0, self.w, self.h, r, t.glaze_top, t.glaze_bottom)
+        rim = max(1.0, 0.8 * s)
+        c.stroke_rrect_gradient(rim / 2, rim / 2, self.w - rim, self.h - rim, max(0.5, r - rim / 2),
+                                t.rim_top, t.rim_bottom, rim)
+        icon = d.group_icon(self.group) if self.group else None
+        for i, (h, x, y, w, hgt, (tx, ty, tw, th), close, minimized) in enumerate(self.cards):
+            if i == self.hover:
+                c.fill_rrect(x, y, w, hgt, 8 * s, t.card_hover)
+            c.image(icon, x + 8 * s, y + 7 * s, 16 * s, 16 * s)
+            title = window_text(h) or (self.group.name if self.group else '')
+            right = close[0] - 4 * s if i == self.hover else x + w - 8 * s
+            c.text(title, font('ui', 12 * s), t.text, x + 30 * s, y + 3 * s, right - (x + 30 * s), 24 * s, 0, 1, clip=True)
+            if i == self.hover:
+                cx_, cy_, cw, ch = close
+                if self.hover_close:
+                    c.fill_rrect(cx_, cy_, cw, ch, 6 * s, 0xFFC42B1C)
+                c.text('\uE8BB', font('icon', 10 * s), 0xFFFFFFFF if self.hover_close else t.text, cx_, cy_, cw, ch)
+            if minimized:
+                c.fill_rrect(tx, ty, tw, th, 6 * s, t.card_hover)
+                isz = min(tw, th) * 0.42
+                c.image(icon, tx + (tw - isz) / 2, ty + (th - isz) / 2 - 8 * s, isz, isz)
+                c.text('Minimized', font('ui', 11 * s), t.text2, tx, ty + th - 26 * s, tw, 20 * s)
+        self.surface.present(self.hwnd, self.x, self.y)
+
+    def hit(self, x, y):
+        for i, (h, cx, cy, w, hgt, _, close, _) in enumerate(self.cards):
+            if cx <= x < cx + w and cy <= y < cy + hgt:
+                bx, by_, bw, bh = close
+                return i, (bx <= x < bx + bw and by_ <= y < by_ + bh)
+        return -1, False
+
+    def on_msg(self, msg, wp, lp):
+        if msg == WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE
+        if msg == WM_MOUSEMOVE:
+            if not self.tracking:
+                tme = TRACKMOUSEEVENT(sizeof(TRACKMOUSEEVENT), TME_LEAVE, self.hwnd, 0)
+                TrackMouseEvent(byref(tme))
+                self.tracking = True
+            KillTimer(self.d.hwnd, T_PREV_HIDE)
+            i, close = self.hit(lo_word_signed(lp), hi_word_signed(lp))
+            if (i, close) != (self.hover, self.hover_close):
+                self.hover, self.hover_close = i, close
+                self.render()
+            return 0
+        if msg == WM_MOUSELEAVE:
+            self.tracking = False
+            self.hover, self.hover_close = -1, False
+            if self.visible:
+                self.render()
+            SetTimer(self.d.hwnd, T_PREV_HIDE, 300, None)
+            return 0
+        if msg == WM_LBUTTONUP or msg == WM_MBUTTONUP:
+            i, close = self.hit(lo_word_signed(lp), hi_word_signed(lp))
+            if i >= 0:
+                h = self.cards[i][0]
+                if close or msg == WM_MBUTTONUP:
+                    PostMessageW(h, WM_CLOSE, 0, 0)
+                    g = self.group
+                    self.hide()
+                    SetTimer(self.d.hwnd, T_REFRESH, 250, None)
+                    if g:
+                        self.d.prev_candidate = g
+                else:
+                    self.hide()
+                    self.d.activate(h)
+                self.d.request_render()
+            return 0
+        return None
+
+
+# =============================================================================
+#  Entry points
+# =============================================================================
+
+class PROCESS_MEMORY_COUNTERS(Structure):
+    _fields_ = [('cb', DWORD), ('PageFaultCount', DWORD), ('PeakWorkingSetSize', ctypes.c_size_t),
+                ('WorkingSetSize', ctypes.c_size_t), ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                ('QuotaPagedPoolUsage', ctypes.c_size_t), ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                ('QuotaNonPagedPoolUsage', ctypes.c_size_t), ('PagefileUsage', ctypes.c_size_t),
+                ('PeakPagefileUsage', ctypes.c_size_t)]
+
+
+def memory_mb():
+    pmc = PROCESS_MEMORY_COUNTERS()
+    pmc.cb = sizeof(pmc)
+    f = fn(kernel32, 'K32GetProcessMemoryInfo', BOOL, HANDLE, POINTER(PROCESS_MEMORY_COUNTERS), DWORD)
+    f(fn(kernel32, 'GetCurrentProcess', HANDLE)(), byref(pmc), sizeof(pmc))
+    return pmc.WorkingSetSize / 1048576.0, pmc.PagefileUsage / 1048576.0
+
+
+def print_state():
+    h = FindWindowW(CLS_MAIN, None)
+    if not h:
+        print('GlassDock is not running.')
+        return
+    res = ctypes.c_size_t()
+    SendMessageTimeoutW(h, WM_APP_STATE, 0, 0, SMTO_ABORTIFHUNG, 3000, byref(res))
+    with open(os.path.join(APP_DIR, 'state.txt'), encoding='utf-8') as f:
+        print(f.read())
+
+
+def restore_taskbar():
+    """Bring the Windows taskbar back, even if the dock was force-closed."""
+    for h in TaskbarControl.windows():
+        ShowWindow(h, SW_SHOWNA)
+    try:
+        with open(CONFIG_PATH, encoding='utf-8') as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = None
+    if isinstance(cfg, dict):
+        orig = cfg.pop('_orig_taskbar_state', None)
+        if orig is not None:
+            TaskbarControl.set_state(orig)
+            save_config(cfg)
+    print('Windows taskbar restored.')
+
+
+def stop_running(handover):
+    h = FindWindowW(CLS_MAIN, None)
+    if not h:
+        return False
+    PostMessageW(h, WM_APP_HANDOVER if handover else WM_CLOSE, 0, 0)
+    for _ in range(100):
+        time.sleep(0.05)
+        if not FindWindowW(CLS_MAIN, None):
+            break
+    return True
+
+
+def dump():
+    mon, scale = primary_monitor()
+    print('GlassDock', VERSION, '| python', sys.version.split()[0])
+    print('monitor', (mon.left, mon.top, mon.right, mon.bottom), 'scale', scale)
+    print('taskbar autohide state', TaskbarControl.state())
+    cfg = load_config()
+    print('\npins:')
+    dock_like = type('X', (), {})()
+    for p in cfg['pins']:
+        aumid = p.get('aumid') or ''
+        exe = KNOWN_EXE.get(aumid.lower()) or (parsing_property('shell:AppsFolder\\' + aumid, PKEY_Link_TargetParsingPath)
+                                               if aumid else '')
+        icon = shell_image('shell:AppsFolder\\' + aumid, 64) if aumid else shell_image(p.get('path', ''), 64)
+        print('  %-22s aumid=%-45s exe=%s icon=%s' % (p.get('name'), aumid, exe, (icon.w, icon.h) if icon else None))
+    print('\ntask windows:')
+    for h in task_windows(set()):
+        wi = WinInfo(h)
+        print('  %-8x %-26s aumid=%-42s exe=%s | %s' % (h, wi.cls[:26], wi.aumid[:42], os.path.basename(wi.exe),
+                                                        window_text(h)[:40]))
+    si = SysInfo()
+    si.poll_all()
+    print('\nnetwork', si.net, repr(si.ssid), 'signal', si.signal, 'internet', si.internet)
+    print('volume', si.volume, 'muted', si.muted)
+    print('battery', si.battery)
+    print('clock', si.time_s, '|', si.date_s, '|', si.long_date)
+    print('windows taskbar pins', [p.get('name') for p in windows_taskbar_pins()])
+
+
+def main():
+    args = sys.argv[1:]
+    if SetProcessDpiAwarenessContext:
+        SetProcessDpiAwarenessContext(c_void_p(-4))   # per-monitor v2
+    CoInitializeEx(None, 2)
+    gdip_start()
+    if '--dump' in args:
+        dump()
+        return
+    if '--state' in args:
+        print_state()
+        return
+    if '--quit' in args:
+        if not stop_running(handover=False):
+            print('GlassDock is not running.')
+        return
+    if '--restore' in args:
+        stop_running(handover=False)
+        restore_taskbar()
+        return
+    stop_running(handover=True)
+    cfg = load_config()
+    dock = None
+    try:
+        dock = Dock(cfg)
+        dock.run()
+    except Exception:
+        log('fatal:', traceback.format_exc())
+        if dock:
+            dock.emergency_restore()
+        else:
+            for h in TaskbarControl.windows():
+                ShowWindow(h, SW_SHOWNA)
+        MessageBoxW(None, 'GlassDock stopped because of an error. Your Windows taskbar is back.\n\nDetails: '
+                    + LOG_PATH, 'GlassDock', 0x10)
+
+
+if __name__ == '__main__':
+    main()
