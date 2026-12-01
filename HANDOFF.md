@@ -213,7 +213,12 @@ Gotchas:
     `watch_search` (60 ms timer `T_SEARCH`) centres the dock plus the panel as one row: the dock slides left
     (`shift_x` → `shift_target`, animated in `on_anim`, applied in `place`) and the panel is `SetWindowPos`'d
     so its box sits right of the dock. When Search closes, the dock slides back. Works for the dock's button and
-    Win+S. The slide is large (about 770 px) because the panel is wide.
+    Win+S. The slide is large (about 770 px) because the panel is wide. Resizing the panel narrower doesn't
+    work: Windows closes it.
+  - Clicking an app while Start or Search is open: Windows lets nothing come forward over its shell panels, so
+    `activate` failed and the dock stayed shifted. Now, if the foreground is a `Windows.UI.Core.CoreWindow`, the
+    dock sends Escape and waits (`T_ACTIVATE`, polling every 40 ms, up to 1.2 s) until the panel has closed,
+    then switches. Verified: Search open → click Gemini → Gemini in front, with the dock back at centre.
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.

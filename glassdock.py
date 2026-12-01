@@ -462,6 +462,7 @@ T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOU
 WM_APP_PANEL = 0x8000 + 5   # brightness helper has news for the quick panel
 T_SWITCH = 11
 T_SEARCH = 12
+T_ACTIVATE = 13
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
 
@@ -2591,6 +2592,16 @@ class Dock:
     def activate(self, hwnd):
         """Bring a window to the front. A minimized window comes back the way it was: maximized if it was
         maximized, otherwise at its normal size."""
+        fg0 = GetForegroundWindow()
+        if fg0 and class_name(fg0) == 'Windows.UI.Core.CoreWindow' and getattr(self, '_dismissing', None) != hwnd:
+            # Start or Search is open: Windows lets nothing come forward over it. Close it, then switch.
+            self._dismissing = hwnd
+            press_keys(0x1B)   # Escape
+            self._pending_activate = hwnd
+            self._pending_t0 = time.time()
+            SetTimer(self.hwnd, T_ACTIVATE, 40, None)
+            return
+        self._dismissing = None
         try:
             AllowSetForegroundWindow(window_pid(hwnd))
         except OSError:
@@ -3577,6 +3588,16 @@ class Dock:
             self.switcher.frame()
         elif tid == T_SEARCH:
             self.watch_search()
+        elif tid == T_ACTIVATE:
+            fg = GetForegroundWindow()
+            if fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and time.time() - self._pending_t0 < 1.2:
+                return   # Search/Start is still closing: wait for it
+            KillTimer(self.hwnd, T_ACTIVATE)
+            h = getattr(self, '_pending_activate', None)
+            self._pending_activate = None
+            if h and IsWindow(h):
+                self.activate(h)
+            self._dismissing = None
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()
