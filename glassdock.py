@@ -2595,10 +2595,27 @@ class Dock:
     def open_tray(self):
         """Show the real taskbar for a moment and open its hidden-icons area."""
         self.tray_prev = self.last_fg
+        self.tray_popup = None
         self.taskbar.reveal(3.0)
         press_keys(VK_LWIN, ord('B'))
         SetTimer(self.hwnd, T_TRAYKEY, 180, None)
-        SetTimer(self.hwnd, T_TRAY, 250, None)
+        SetTimer(self.hwnd, T_TRAY, 40, None)
+
+    def adopt_tray_popup(self, popup):
+        """The hidden-icons popup is open: hide the Windows taskbar again and move the popup above our ^ button."""
+        self.tray_popup = popup
+        tb = FindWindowW('Shell_TrayWnd', None)
+        if tb:
+            ShowWindow(tb, SW_HIDE)
+        it = next((i for i in self.items if i.kind == 'tray'), None)
+        if it is None:
+            return
+        r, m, s = window_rect(popup), self.mon, self.scale
+        w, h = r.right - r.left, r.bottom - r.top
+        cx = self.win_x + self.side_pad + it.x + it.w / 2.0
+        x = int(max(m.left + 8 * s, min(m.right - w - 8 * s, cx - w / 2.0)))
+        y = int(m.bottom - self.margin_px - self.body_h - 10 * s - h)
+        SetWindowPos(popup, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)   # 0x4 = SWP_NOZORDER
 
     def on_tray_timer(self):
         if not self.taskbar.active:
@@ -2612,6 +2629,10 @@ class Dock:
             h = FindWindowW(name, None)
             if h and IsWindowVisible(h) and not is_cloaked(h):
                 busy = True
+                if getattr(self, 'tray_popup', None) != h:
+                    self.adopt_tray_popup(h)
+        if getattr(self, 'tray_popup', None):
+            x, y = -99999, -99999     # the taskbar is hidden again: only the popup keeps this going
         for h in TaskbarControl.windows():
             r = window_rect(h)
             if IsWindowVisible(h) and r.left <= x < r.right and r.top <= y < r.bottom:

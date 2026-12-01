@@ -103,7 +103,8 @@ All of this was verified live on this machine.
 5. Gemini runs from a versioned folder (`Gemini\app-1.21.1\Gemini.exe`), while its shortcut points to the launcher
    one folder up. `same_app_exe()` matches them.
 6. Window identities are re-read for each window's first 20 s, because apps set their AUMID late (this caused a duplicate Chrome icon).
-7. The tray (^) shows the real taskbar, then sends Win+B and Enter. The taskbar re-hides once the overflow closes and
+7. The tray (^) shows the real taskbar, then sends Win+B and Enter. As soon as the popup opens, the taskbar is
+   hidden and the popup is moved above the dock (see the change log for 2026-12-02). The taskbar re-hides once the overflow closes and
    the mouse leaves; even if it still has focus, focus goes back to the previous app.
 8. Full-screen detection uses `SHQueryUserNotificationState`, `ABN_FULLSCREENAPP`, and a check for a borderless,
    non-maximized foreground window that covers the screen.
@@ -183,6 +184,9 @@ Gotchas:
     because the dock never takes focus. `activate()` now holds Alt during the switch, as PowerToys and others do,
     which Windows accepts. The "not in front" log lines show if it ever fails again.
   - README: install steps for other laptops.
+  - ^ button: once the hidden-icons popup (`TopLevelWindowForOverflowXamlIsland`) appears, the taskbar is hidden
+    again and the popup is moved above the dock's ^ (`adopt_tray_popup`). The popup stays open without its
+    taskbar. The taskbar can still flicker for about 0.1 s, because Windows only opens the popup through it (Win+B, Enter).
 
 ## Ideas and open items
 
