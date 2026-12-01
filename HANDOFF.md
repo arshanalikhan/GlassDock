@@ -193,12 +193,24 @@ Gotchas:
     titled "Notification Center", Win+N) normally open at the bottom-right. `open_flyout` / `on_flyout_timer`
     watch for the panel to come to the front, then `SetWindowPos` it so it's centered above the clicked dock
     item, just over the dock. These are full-height windows with their content at the bottom, so we align the
-    window's bottom edge. Their look is Windows' own; restyling would need our own panels (see Ideas).
+    window's bottom edge. Their look is Windows' own, so apps can't restyle them.
+  - Our own glass Quick Settings panel (`QuickPanel`) now opens from the status icons:
+    - Six tiles: Wi-Fi (lit and showing the SSID when connected), Bluetooth, Airplane mode, Energy saver (lit when
+      on) and Night light each open their `ms-settings:` page. **More** opens Windows' panel through `open_flyout`.
+    - Volume slider through Core Audio `SetMasterVolumeLevelScalar` (slot 7) and `SetMute` (slot 14), in
+      `SysInfo.set_volume` / `set_mute`. Click the speaker to mute; the mouse wheel changes volume.
+    - Brightness slider through WMI `WmiMonitorBrightnessMethods`, run by `BrightnessHelper`: a hidden Windows
+      PowerShell child (about 0.5 s to start), alive only while the panel is open, reading `get` / `set N` lines.
+      If there's no WMI brightness (desktop monitors), it shows "Not available".
+    - Battery footer and a settings gear.
+    - Closes on any click outside (polled with `GetAsyncKeyState` in `watch`), or by clicking the status icons again.
+    - Verified: volume and brightness 10 → 20 → 10, read back from Windows.
 
 ## Ideas and open items
 
 - A dock on other monitors.
 - Optional icon badges for apps that expose counts in their window titles.
 - A settings window, instead of menus plus the JSON file.
-- Our own glass Quick Settings panel (volume and brightness sliders, Wi-Fi and Bluetooth toggles) to replace
-  Windows' panel, which can be moved but not restyled.
+- Real Wi-Fi and Bluetooth on/off toggles in the Quick Settings panel. Wi-Fi radio via `WlanSetInterface`
+  (radio state) is untested: switching Wi-Fi off during a remote session cuts the connection. Bluetooth would need
+  the WinRT `Windows.Devices.Radios` API.

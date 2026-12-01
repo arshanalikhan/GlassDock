@@ -252,6 +252,7 @@ FindWindowW = fn(user32, 'FindWindowW', HWND, wt.LPCWSTR, wt.LPCWSTR)
 FindWindowExW = fn(user32, 'FindWindowExW', HWND, HWND, HWND, wt.LPCWSTR, wt.LPCWSTR)
 GetWindowRect = fn(user32, 'GetWindowRect', BOOL, HWND, POINTER(wt.RECT))
 GetCursorPos = fn(user32, 'GetCursorPos', BOOL, POINTER(wt.POINT))
+GetAsyncKeyState = fn(user32, 'GetAsyncKeyState', ctypes.c_short, c_int)
 SetCapture = fn(user32, 'SetCapture', HWND, HWND)
 ReleaseCapture = fn(user32, 'ReleaseCapture', BOOL)
 TrackMouseEvent = fn(user32, 'TrackMouseEvent', BOOL, POINTER(TRACKMOUSEEVENT))
@@ -457,7 +458,8 @@ UNIT_PIXEL = 2
 ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
 UI_FONTS = ('Segoe UI Variable Text', 'Segoe UI')
 
-T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOUT, T_SOON = range(1, 10)
+T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOUT, T_SOON, T_PANEL = range(1, 11)
+WM_APP_PANEL = 0x8000 + 5   # brightness helper has news for the quick panel
 
 
 def lo_word_signed(v):
@@ -1681,6 +1683,36 @@ class SysInfo:
                 com_release(dev)
         self.volume, self.muted = vol, muted
 
+    def _with_endpoint(self, action):
+        """Run action(IAudioEndpointVolume) on the default speakers."""
+        if not self.audio:
+            return
+        dev = c_void_p()
+        try:
+            if vtcall(self.audio, 4, (c_int, c_int, POINTER(c_void_p)), 0, 0, byref(dev)) == 0 and dev:
+                ep = c_void_p()
+                if vtcall(dev, 3, (POINTER(GUID), DWORD, c_void_p, POINTER(c_void_p)),
+                          byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, byref(ep)) == 0 and ep:
+                    try:
+                        action(ep)
+                    finally:
+                        com_release(ep)
+        except OSError:
+            pass
+        finally:
+            com_release(dev)
+
+    def set_volume(self, level):
+        level = max(0.0, min(1.0, level))
+        self._with_endpoint(lambda ep: vtcall(ep, 7, (c_float, c_void_p), level, None))  # SetMasterVolumeLevelScalar
+        if level > 0 and self.muted:
+            self.set_mute(False)
+        self.volume = level
+
+    def set_mute(self, muted):
+        self._with_endpoint(lambda ep: vtcall(ep, 14, (BOOL, c_void_p), bool(muted), None))   # SetMute
+        self.muted = bool(muted)
+
     def poll_battery(self):
         st = SYSTEM_POWER_STATUS()
         if not GetSystemPowerStatus(byref(st)) or st.BatteryFlag & 128 or st.BatteryFlag == 255:
@@ -2029,6 +2061,7 @@ CLS_BODY = 'GlassDockBody'
 CLS_MAIN = 'GlassDockMain'
 CLS_PREVIEW = 'GlassDockPreview'
 CLS_HELPER = 'GlassDockHelper'
+CLS_PANEL = 'GlassDockPanel'
 MAG_KINDS = ('start', 'search', 'taskview', 'app')
 
 
@@ -2050,7 +2083,7 @@ class Dock:
         self.hinst = GetModuleHandleW(None)
         self._proc = WNDPROC(self._wndproc)
         cursor = LoadCursorW(None, c_void_p(32512))
-        for name in (CLS_BODY, CLS_MAIN, CLS_PREVIEW, CLS_HELPER):
+        for name in (CLS_BODY, CLS_MAIN, CLS_PREVIEW, CLS_HELPER, CLS_PANEL):
             wc = WNDCLASSEXW()
             wc.cbSize = sizeof(WNDCLASSEXW)
             wc.lpfnWndProc = self._proc
@@ -2113,7 +2146,9 @@ class Dock:
         dwm_set(self.hwnd, DWMWA_BORDER_COLOR, 0xFFFFFFFE)
         dwm_set(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)
         self.preview = Preview(self)
-        self.own = {self.body, self.hwnd, self.helper, self.preview.body, self.preview.hwnd}
+        self.panel = QuickPanel(self)
+        self.own = {self.body, self.hwnd, self.helper, self.preview.body, self.preview.hwnd,
+                    self.panel.body, self.panel.hwnd}
         apply_menu_theme(self.theme.light)
         log('glass:', 'live (any corner radius)' if self.body_bd else 'standard blur (Windows corner radius)')
 
@@ -2144,6 +2179,8 @@ class Dock:
             set_blur(self.body, self.theme)
         if self.preview and not self.preview.bd:
             set_blur(self.preview.body, self.theme)
+        if getattr(self, 'panel', None) and not self.panel.bd:
+            set_blur(self.panel.body, self.theme)
 
     # ------------------------------------------------------------- lifecycle
     def start(self):
@@ -2176,6 +2213,7 @@ class Dock:
         self.quitting = True
         try:
             self.preview.hide()
+            self.panel.hide()
             DeregisterShellHookWindow(self.hwnd)
             self.remove_appbar()
             if self.taskbar.active:
@@ -2183,7 +2221,8 @@ class Dock:
             else:
                 save_config(self.cfg)
         finally:
-            for h in (self.preview.hwnd, self.preview.body, self.hwnd, self.body, self.helper):
+            for h in (self.panel.hwnd, self.panel.body, self.preview.hwnd, self.preview.body, self.hwnd, self.body,
+                      self.helper):
                 try:
                     DestroyWindow(h)
                 except Exception:
@@ -2588,7 +2627,10 @@ class Dock:
         elif k == 'tray':
             self.open_tray()
         elif k == 'status':
-            self.open_flyout(it, 'A', 'ControlCenterWindow', None)
+            if self.panel.visible:
+                self.panel.hide()
+            else:
+                self.panel.show(it)
         elif k == 'clock':
             self.open_flyout(it, 'N', 'Windows.UI.Core.CoreWindow', 'Notification Center')
 
@@ -3241,6 +3283,8 @@ class Dock:
             it = self.hit(x, y)
             if it is not None and it is was_press:
                 self.preview.hide()
+                if it.kind != 'status':
+                    self.panel.hide()
                 self.click(it)
         self.press = None
         self.on_mouse_move(x, y) if 0 <= x < self.win_w and 0 <= y < self.win_h else self.on_mouse_leave()
@@ -3304,6 +3348,8 @@ class Dock:
             self.relayout()
         else:
             self.request_render()
+        if self.panel.visible and not self.panel.drag:
+            self.panel.render()
 
     def check_fullscreen(self):
         st = c_int()
@@ -3335,6 +3381,7 @@ class Dock:
         self.fs_hidden = fs
         if fs:
             self.preview.hide()
+            self.panel.hide()
             ShowWindow(self.hwnd, SW_HIDE)
             ShowWindow(self.body, SW_HIDE)
         else:
@@ -3355,7 +3402,7 @@ class Dock:
         # at the bottom edge, or (once it's up) anywhere between the dock's top and the screen's bottom
         near = in_x and (y >= m.bottom - 2 or
                          (self.hide_target == 0.0 and y >= m.bottom - self.margin_px - self.body_h - 6 * s))
-        over = self.mouse is not None or self.menu_open or self.preview.visible or self.pressing
+        over = self.mouse is not None or self.menu_open or self.preview.visible or self.pressing or self.panel.visible
         if near or over or not self.active_window_needs_space():
             self.hide_since = time.time()
             if self.hide_target != 0.0:
@@ -3420,6 +3467,8 @@ class Dock:
             self.on_tray_timer()
         elif tid == T_FLYOUT:
             self.on_flyout_timer()
+        elif tid == T_PANEL:
+            self.panel.watch()
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()
@@ -3465,6 +3514,8 @@ class Dock:
                 r = self.on_main(msg, wp, lp)
             elif self.preview is not None and hwnd == self.preview.hwnd and hwnd:
                 r = self.preview.on_msg(msg, wp, lp)
+            elif getattr(self, 'panel', None) is not None and hwnd == self.panel.hwnd and hwnd:
+                r = self.panel.on_msg(msg, wp, lp)
             elif msg == WM_PAINT:
                 ps = PAINTSTRUCT()
                 hdc = BeginPaint(hwnd, byref(ps))
@@ -3766,6 +3817,339 @@ class Preview:
                     self.hide()
                     self.d.activate(h)
                 self.d.request_render()
+            return 0
+        return None
+
+
+# =============================================================================
+#  Quick settings panel (our own glass version of Windows' panel)
+# =============================================================================
+
+_BRIGHTNESS_SCRIPT = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+while ($true) {
+  $l = [Console]::In.ReadLine()
+  if ($l -eq $null -or $l -eq 'exit') { break }
+  if ($l -eq 'get') {
+    $b = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness
+    if ($b -eq $null) { [Console]::Out.WriteLine('B none') } else { [Console]::Out.WriteLine("B $b") }
+    [Console]::Out.Flush()
+  } elseif ($l -like 'set *') {
+    $v = [byte][int]$l.Substring(4)
+    Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods |
+      Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{Timeout = [uint32]1; Brightness = $v} | Out-Null
+  }
+}
+'''
+
+
+class BrightnessHelper:
+    """Laptop screen brightness lives behind WMI. A small hidden Windows PowerShell process does the WMI calls
+    while the panel is open (started on open, closed on close)."""
+
+    def __init__(self, notify_hwnd):
+        import threading
+        self.value = None          # 0..100, 'none' if the screen has no brightness control
+        self.notify = notify_hwnd
+        self.proc = None
+        try:
+            self.proc = subprocess.Popen(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', _BRIGHTNESS_SCRIPT],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                creationflags=0x08000000)   # CREATE_NO_WINDOW
+            threading.Thread(target=self._reader, daemon=True).start()
+            self.send('get')
+        except Exception as e:
+            log('brightness helper failed:', e)
+            self.value = 'none'
+
+    def _reader(self):
+        try:
+            for line in self.proc.stdout:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == 'B':
+                    self.value = 'none' if parts[1] == 'none' else max(0, min(100, int(parts[1])))
+                    PostMessageW(self.notify, WM_APP_PANEL, 0, 0)
+        except Exception:
+            pass
+
+    def send(self, cmd):
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.stdin.write(cmd + '\n')
+                self.proc.stdin.flush()
+        except Exception:
+            pass
+
+    def close(self):
+        self.send('exit')
+        self.proc = None
+
+
+class QuickPanel:
+    """Glass panel above the status icons: shortcut tiles, live volume and brightness sliders, battery."""
+
+    TILES = (('wifi', '', 'Wi-Fi', 'ms-settings:network-wifi'),
+             ('bt', '', 'Bluetooth', 'ms-settings:bluetooth'),
+             ('airplane', '', 'Airplane mode', 'ms-settings:network-airplanemode'),
+             ('saver', '', 'Energy saver', 'ms-settings:batterysaver'),
+             ('night', '', 'Night light', 'ms-settings:nightlight'),
+             ('more', '', 'More', None))
+
+    def __init__(self, dock):
+        self.d = dock
+        ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+        self.body, self.bd = dock.make_body('GlassDock quick settings', dock.hwnd)
+        self.hwnd = CreateWindowExW(ex | WS_EX_LAYERED, CLS_PANEL, 'GlassDock quick settings', WS_POPUP,
+                                    0, 0, 1, 1, self.body, None, dock.hinst, None)
+        for attr, val in ((DWMWA_TRANSITIONS_FORCEDISABLED, 1), (DWMWA_EXCLUDED_FROM_PEEK, 1),
+                          (DWMWA_BORDER_COLOR, 0xFFFFFFFE), (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)):
+            dwm_set(self.hwnd, attr, val)
+        self.visible = False
+        self.surface = None
+        self.item = None
+        self.regions = {}
+        self.hover = None
+        self.press = None
+        self.drag = None
+        self.tracking = False
+        self.bright = None
+        self.last_bright_send = 0.0
+        self.x = self.y = self.w = self.h = 0
+
+    # ---------------------------------------------------------------- show / hide
+    def show(self, item):
+        d, s, m = self.d, self.d.scale, self.d.mon
+        self.item = item
+        self.w, self.h = int(352 * s), int(330 * s)
+        cx = d.win_x + d.side_pad + item.x + item.w / 2.0
+        self.x = int(max(m.left + 8 * s, min(m.right - self.w - 8 * s, cx - self.w / 2.0)))
+        self.y = int(m.bottom - d.margin_px - d.body_h - 12 * s - self.h)
+        d.sys.poll_volume()
+        d.sys.poll_battery()
+        d.sys.poll_network()
+        if self.bright is None:
+            self.bright = BrightnessHelper(self.hwnd)
+        self.layout()
+        self.render()
+        SetWindowPos(self.body, HWND_TOPMOST, self.x, self.y, self.w, self.h, SWP_NOACTIVATE)
+        if self.bd:
+            self.bd.set_shape(self.w, self.h, min(self.h / 2.0, 18 * s))
+        ShowWindow(self.body, SW_SHOWNOACTIVATE)
+        ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        self.visible = True
+        SetTimer(d.hwnd, T_PANEL, 100, None)
+
+    def hide(self):
+        if not self.visible:
+            return
+        self.visible = False
+        KillTimer(self.d.hwnd, T_PANEL)
+        ShowWindow(self.hwnd, SW_HIDE)
+        ShowWindow(self.body, SW_HIDE)
+        if self.drag:
+            ReleaseCapture()
+            self.drag = None
+        if self.bright:
+            self.bright.close()
+            self.bright = None
+
+    def watch(self):
+        """Close on a click anywhere outside the panel and the dock's status icons."""
+        if not self.visible:
+            return
+        if GetAsyncKeyState(0x01) & 0x8000 or GetAsyncKeyState(0x02) & 0x8000:
+            x, y = cursor_pos()
+            inside = self.x <= x < self.x + self.w and self.y <= y < self.y + self.h
+            d = self.d
+            it = self.item
+            sx = d.win_x + d.side_pad + it.x
+            on_status = sx <= x < sx + it.w and d.by <= y < d.by + d.body_h
+            if not inside and not on_status and not self.drag:
+                self.hide()
+
+    # ---------------------------------------------------------------- layout & drawing
+    def layout(self):
+        s, W = self.d.scale, self.w
+        pad, gap = 16 * s, 10 * s
+        tw, th = (W - 2 * pad - 2 * gap) / 3.0, 66 * s
+        self.regions = {}
+        for i, t in enumerate(self.TILES):
+            col, row = i % 3, i // 3
+            self.regions['tile:' + t[0]] = (pad + col * (tw + gap), pad + row * (th + gap), tw, th)
+        ys = pad + 2 * th + gap + 18 * s
+        for name, y in (('bri', ys), ('vol', ys + 46 * s)):
+            self.regions['icon:' + name] = (pad, y, 32 * s, 36 * s)
+            self.regions['track:' + name] = (pad + 42 * s, y, W - 2 * pad - 42 * s - 50 * s, 36 * s)
+        self.footer_y = ys + 46 * s + 36 * s + 16 * s
+        self.regions['gear'] = (W - pad - 36 * s, self.footer_y + 8 * s, 36 * s, 32 * s)
+
+    def hit(self, x, y):
+        for name, (rx, ry, rw, rh) in self.regions.items():
+            if name.startswith('track:'):
+                rx, rw = rx - 10 * self.d.scale, rw + 20 * self.d.scale
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return name
+        return None
+
+    def brightness(self):
+        b = self.bright.value if self.bright else None
+        return b
+
+    def render(self):
+        if not self.w:
+            return
+        d, s, t, si = self.d, self.d.scale, self.d.theme, self.d.sys
+        if self.surface is None or (self.surface.w, self.surface.h) != (self.w, self.h):
+            if self.surface:
+                self.surface.free()
+            self.surface = Surface(self.w, self.h)
+        c = self.surface.c
+        c.clear()
+        r = min(self.h / 2.0, 18 * s)
+        c.fill_rrect(0, 0, self.w, self.h, r, t.panel_fill)
+        c.fill_rrect_gradient(0, 0, self.w, self.h, r, t.glaze_top, t.glaze_bottom)
+        rim = max(1.0, 0.8 * s)
+        c.stroke_rrect_gradient(rim / 2, rim / 2, self.w - rim, self.h - rim, max(0.5, r - rim / 2),
+                                t.rim_top, t.rim_bottom, rim)
+        tile_bg = 0x1FFFFFFF if not t.light else 0x14000000
+        tile_hover = 0x30FFFFFF if not t.light else 0x22000000
+        for key, glyph, label, _ in self.TILES:
+            x, y, w, h = self.regions['tile:' + key]
+            on = (key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
+            if key == 'wifi':
+                label = si.ssid if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
+            bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
+            c.fill_rrect(x, y, w, h, 12 * s, bg)
+            fg = 0xFF000000 if (on and not t.light) else (0xFFFFFFFF if on else t.text)
+            c.text(glyph, font('icon', 17 * s), fg, x, y + 9 * s, w, 24 * s)
+            c.text(label, font('ui', 11.5 * s), fg, x + 6 * s, y + 37 * s, w - 12 * s, 20 * s, 1, 1, clip=True)
+        b = self.brightness()
+        rows = (('bri', '', None if b in (None, 'none') else b / 100.0, b == 'none'),
+                ('vol', volume_glyph(si.volume, si.muted), None if si.volume is None else (0.0 if si.muted else si.volume),
+                 si.volume is None))
+        for name, glyph, val, missing in rows:
+            ix, iy, iw, ih = self.regions['icon:' + name]
+            if self.hover == 'icon:' + name and name == 'vol':
+                c.fill_rrect(ix, iy, iw, ih, 8 * s, tile_hover)
+            c.text(glyph, font('icon', 16 * s), t.text if not missing else t.dim, ix, iy, iw, ih)
+            tx, ty, tw, th = self.regions['track:' + name]
+            cy = ty + th / 2.0
+            c.fill_rrect(tx, cy - 2 * s, tw, 4 * s, 2 * s, 0x40FFFFFF if not t.light else 0x30000000)
+            if missing:
+                c.text('Not available' if name == 'bri' else 'No audio device', font('ui', 11 * s), t.dim,
+                       tx, ty, tw, th, 1, 1)
+                continue
+            if val is None:
+                continue
+            kx = tx + tw * val
+            c.fill_rrect(tx, cy - 2 * s, max(4 * s, kx - tx), 4 * s, 2 * s, t.accent)
+            c.fill_ellipse(kx - 9 * s, cy - 9 * s, 18 * s, 18 * s, 0xFFFFFFFF if not t.light else 0xFFFAFAFA)
+            c.fill_ellipse(kx - 5 * s, cy - 5 * s, 10 * s, 10 * s, t.accent)
+            c.text('%d' % round(val * 100), font('ui', 12.5 * s), t.text, tx + tw + 8 * s, ty, 44 * s, th, 2, 1)
+        fy = self.footer_y
+        c.line(0, fy, self.w, fy, 0x26FFFFFF if not t.light else 0x1A000000, 1.0)
+        if si.battery:
+            pct, charging, _ = si.battery
+            c.text(battery_glyph(pct, charging), font('icon', 16 * s), t.text, 16 * s, fy + 8 * s, 28 * s, 32 * s)
+            c.text('%d%%%s' % (pct, '  ·  Charging' if charging else ''), font('ui', 12.5 * s), t.text,
+                   48 * s, fy + 8 * s, 200 * s, 32 * s, 0, 1)
+        gx, gy, gw, gh = self.regions['gear']
+        if self.hover == 'gear':
+            c.fill_rrect(gx, gy, gw, gh, 8 * s, tile_hover)
+        c.text('', font('icon', 15 * s), t.text, gx, gy, gw, gh)
+        self.surface.present(self.hwnd, self.x, self.y)
+
+    # ---------------------------------------------------------------- input
+    def set_from_x(self, name, x):
+        tx, _, tw, _ = self.regions['track:' + name]
+        v = max(0.0, min(1.0, (x - tx) / tw))
+        if name == 'vol':
+            self.d.sys.set_volume(round(v, 2))
+            self.d.request_render()
+        elif self.bright and self.bright.value not in (None, 'none'):
+            self.bright.value = int(round(v * 100))
+            now = time.time()
+            if now - self.last_bright_send > 0.08:
+                self.last_bright_send = now
+                self.bright.send('set %d' % self.bright.value)
+        self.render()
+
+    def activate(self, name):
+        si = self.d.sys
+        if name == 'icon:vol':
+            si.set_mute(not si.muted)
+            self.d.request_render()
+            self.render()
+        elif name == 'gear':
+            self.hide()
+            shell_open('ms-settings:')
+        elif name and name.startswith('tile:'):
+            key = name[5:]
+            target = next(t[3] for t in self.TILES if t[0] == key)
+            it = self.item
+            self.hide()
+            if target:
+                shell_open(target)
+            else:
+                self.d.open_flyout(it, 'A', 'ControlCenterWindow', None)   # Windows' full panel
+
+    def on_msg(self, msg, wp, lp):
+        if msg == WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE
+        if msg == WM_APP_PANEL:
+            if self.visible:
+                self.render()
+            return 0
+        if msg == WM_MOUSEMOVE:
+            x, y = lo_word_signed(lp), hi_word_signed(lp)
+            if not self.tracking:
+                tme = TRACKMOUSEEVENT(sizeof(TRACKMOUSEEVENT), TME_LEAVE, self.hwnd, 0)
+                TrackMouseEvent(byref(tme))
+                self.tracking = True
+            if self.drag:
+                self.set_from_x(self.drag, x)
+                return 0
+            h = self.hit(x, y)
+            if h != self.hover:
+                self.hover = h
+                self.render()
+            return 0
+        if msg == WM_MOUSELEAVE:
+            self.tracking = False
+            if self.hover is not None:
+                self.hover = None
+                self.render()
+            return 0
+        if msg == WM_LBUTTONDOWN:
+            x, y = lo_word_signed(lp), hi_word_signed(lp)
+            h = self.hit(x, y)
+            if h and h.startswith('track:'):
+                self.drag = h[6:]
+                SetCapture(self.hwnd)
+                self.set_from_x(self.drag, x)
+            else:
+                self.press = h
+            return 0
+        if msg == WM_LBUTTONUP:
+            x, y = lo_word_signed(lp), hi_word_signed(lp)
+            if self.drag:
+                name, self.drag = self.drag, None
+                ReleaseCapture()
+                if name == 'bri' and self.bright and self.bright.value not in (None, 'none'):
+                    self.bright.send('set %d' % self.bright.value)
+                return 0
+            h = self.hit(x, y)
+            if h and h == self.press:
+                self.activate(h)
+            self.press = None
+            return 0
+        if msg == WM_MOUSEWHEEL:
+            si = self.d.sys
+            if si.volume is not None:
+                si.set_volume(round(si.volume + (0.02 if hi_word_signed(wp) > 0 else -0.02), 2))
+                self.d.request_render()
+                self.render()
             return 0
         return None
 

@@ -47,7 +47,12 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   - Right-click: a list of its windows, **New window**, **Pin/Unpin**, **Close**.
   - Drag a pinned icon sideways to reorder it. Drag it up off the dock to remove it.
 - **^** shows the hidden tray icons (OneDrive, PenScreen and so on).
-- **Wi-Fi, volume and battery**: click for Quick Settings. Scroll over them to change the volume. Right-click for network, sound and power settings.
+- **Wi-Fi, volume and battery**: click for the glass Quick Settings panel:
+  - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which opens Windows' full panel;
+  - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
+  - battery status and a settings button.
+
+  Click outside the panel to close it. Scroll over the dock's status icons to change the volume, or right-click them for network, sound and power settings.
 - **Clock**: click for the calendar and notifications.
 - **Auto-hide**: the dock stays visible over the desktop and smaller windows. When the window you're using reaches into
   its spot (for example, a maximized window), it slides away; push the mouse to the bottom edge to bring it back.
