@@ -9,9 +9,14 @@ It is one Python file, `glassdock.py`. It uses only Python's standard library an
 
 1. **Install Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/) or the
    Microsoft Store. On python.org's installer, tick **Add python.exe to PATH**. You don't need any extra packages.
-2. **Download GlassDock.** On this GitHub page, click **Code → Download ZIP** and extract it. Or run
-   `git clone https://github.com/arshanalikhan/GlassDock`. Put the folder somewhere permanent, such as
-   `Documents\GlassDock`, because the dock runs from there.
+2. **Download GlassDock.** Open a terminal in a permanent place, such as your Documents folder (the dock runs from
+   there), and run:
+
+   ```powershell
+   git clone https://github.com/arshanalikhan/GlassDock
+   ```
+
+   No git? On this GitHub page, click **Code → Download ZIP** and extract it instead.
 3. **Start it.** Double-click **Start GlassDock.pyw**. The Windows taskbar hides and the dock appears.
    If double-clicking opens the file in an editor instead, open a terminal in the folder and run
    `pythonw glassdock.py`.
