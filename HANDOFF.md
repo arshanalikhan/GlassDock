@@ -224,6 +224,13 @@ Gotchas:
     "Start/Search is open" check in `activate`) now count only when the panel is visible and not cloaked.
     The slides are logged ("search open: dock slides left …" / "search closed: …"), so if it happens again
     the log shows why.
+  - Start vs Search (serious bug): on this build, Start is the same SearchHost `CoreWindow`, also titled
+    "Search". So opening Start slid the dock left and dragged Start sideways. Clicking an app while Start was
+    open then failed, and the failed switches made Windows flash those apps orange ("orange apps won't open").
+    Now only a panel that reaches the screen bottom counts as Search; for Start the dock stays put and Start is
+    re-centred. `activate` again closes any `CoreWindow` (visible or not) with Escape before switching.
+    Verified: Start open → click Edge opens Edge with the dock unmoved; Search open → click Gemini opens Gemini;
+    a flashing Edge opens on click.
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.

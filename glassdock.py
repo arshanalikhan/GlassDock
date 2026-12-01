@@ -2593,8 +2593,7 @@ class Dock:
         """Bring a window to the front. A minimized window comes back the way it was: maximized if it was
         maximized, otherwise at its normal size."""
         fg0 = GetForegroundWindow()
-        if fg0 and class_name(fg0) == 'Windows.UI.Core.CoreWindow' and IsWindowVisible(fg0) and not is_cloaked(fg0) \
-                and getattr(self, '_dismissing', None) != hwnd:
+        if fg0 and class_name(fg0) == 'Windows.UI.Core.CoreWindow' and getattr(self, '_dismissing', None) != hwnd:
             # Start or Search is open: Windows lets nothing come forward over it. Close it, then switch.
             self._dismissing = hwnd
             press_keys(0x1B)   # Escape
@@ -3489,6 +3488,15 @@ class Dock:
         # a closed Search panel can stay "foreground" while hidden, so it must also be visible and not cloaked
         search = (fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and window_text(fg) == 'Search'
                   and IsWindowVisible(fg) and not is_cloaked(fg))
+        if search:
+            # Windows 11's Start menu is the same SearchHost window, also titled "Search". Only real Search
+            # reaches the bottom of the screen (its search box sits there). Start stays centred and the dock stays put.
+            m, r = self.mon, window_rect(fg)
+            if r.bottom < m.bottom - 2:
+                search = False
+                want = m.left + (m.right - m.left - (r.right - r.left)) // 2
+                if abs(r.left - want) > 2:
+                    SetWindowPos(fg, None, want, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
         if search and not self.fs_hidden:
             s, m = self.scale, self.mon
             r = window_rect(fg)
