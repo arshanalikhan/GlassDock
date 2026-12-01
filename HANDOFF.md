@@ -205,6 +205,8 @@ Gotchas:
     - Battery footer and a settings gear.
     - Closes on any click outside (polled with `GetAsyncKeyState` in `watch`), or by clicking the status icons again.
     - Verified: volume and brightness 10 → 20 → 10, read back from Windows.
+  - Clock: calendar and notifications (Win+N) open at the right again, unmoved, as the user prefers.
+    `open_flyout` now only serves **More** in the Quick Settings panel.
 
 ## Ideas and open items
 
