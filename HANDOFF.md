@@ -177,6 +177,12 @@ Gotchas:
       and a stronger soft shadow. The preview popup uses the same glass, with a 14 epx radius.
     - Verified: clean corners at 10× on dark and light stripes, the real wallpaper, and the preview; restore_test still passes.
   - Published to GitHub (`arshanalikhan/GlassDock`), then made public.
+- **2026-12-02:**
+  - Fix: clicking an app on the dock while another app was in front failed. Windows' focus-stealing lock rejected
+    `SetForegroundWindow` and flashed the target orange instead. Clicks on the dock don't count as permission,
+    because the dock never takes focus. `activate()` now holds Alt during the switch, as PowerToys and others do,
+    which Windows accepts. The "not in front" log lines show if it ever fails again.
+  - README: install steps for other laptops.
 
 ## Ideas and open items
 

@@ -5,6 +5,26 @@ A small, centred, glass taskbar for Windows 11 that replaces the normal one.
 It is one Python file, `glassdock.py`. It uses only Python's standard library and parts that ship with Windows
 (user32, gdi32, GDI+, DWM, shell32, ole32, wlanapi). It downloads nothing, installs nothing, and never goes online.
 
+## Install on your laptop
+
+1. **Install Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/) or the
+   Microsoft Store. On python.org's installer, tick **Add python.exe to PATH**. You don't need any extra packages.
+2. **Download GlassDock.** On this GitHub page, click **Code → Download ZIP** and extract it. Or run
+   `git clone https://github.com/arshanalikhan/GlassDock`. Put the folder somewhere permanent, such as
+   `Documents\GlassDock`, because the dock runs from there.
+3. **Start it.** Double-click **Start GlassDock.pyw**. The Windows taskbar hides and the dock appears.
+   If double-clicking opens the file in an editor instead, open a terminal in the folder and run
+   `pythonw glassdock.py`.
+4. **Make it start automatically:** right-click an empty part of the dock and choose **Start with Windows**.
+5. **Set up your apps:** on first run, the dock pins File Explorer, Edge, Chrome and your old taskbar's pins.
+   To pin anything else, open the app, right-click its icon on the dock and choose **Pin to dock**.
+
+**Needs:** Windows 11. The rounded live glass uses Windows 11's graphics engine; if it isn't available, the dock
+uses a plainer blur with smaller corners.
+
+**To uninstall:** untick **Start with Windows**, double-click **Stop GlassDock.cmd**, then delete the folder and
+`%APPDATA%\GlassDock`. Your normal taskbar returns as it was.
+
 ## Start and stop
 
 | What | How |

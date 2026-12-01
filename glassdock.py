@@ -2530,7 +2530,14 @@ class Dock:
             to_max = GetWindowPlacement(hwnd, byref(wp)) and (wp.flags & WPF_RESTORETOMAXIMIZED)
             # SW_SHOWMAXIMIZED can't be undone by a second restore (SW_RESTORE on a maximized window shrinks it)
             ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED if to_max else SW_RESTORE)
-        if not SetForegroundWindow(hwnd):
+        if not SetForegroundWindow(hwnd) or GetForegroundWindow() != hwnd:
+            # Windows' focus-stealing lock: clicks on the dock (which never takes focus) don't count as permission.
+            # Holding Alt during the switch does; the Alt-up lands in the new window without its matching
+            # Alt-down, so no menu opens there.
+            keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0)
+            SetForegroundWindow(hwnd)
+            keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+        if GetForegroundWindow() != hwnd and not SetForegroundWindow(hwnd):
             fg = GetForegroundWindow()
             ft = GetWindowThreadProcessId(fg, None) if fg else 0
             me = GetCurrentThreadId()
