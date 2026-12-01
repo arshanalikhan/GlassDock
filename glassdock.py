@@ -457,7 +457,7 @@ UNIT_PIXEL = 2
 ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
 UI_FONTS = ('Segoe UI Variable Text', 'Segoe UI')
 
-T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_TRAYKEY, T_SOON = range(1, 10)
+T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOUT, T_SOON = range(1, 10)
 
 
 def lo_word_signed(v):
@@ -2588,9 +2588,30 @@ class Dock:
         elif k == 'tray':
             self.open_tray()
         elif k == 'status':
-            press_keys(VK_LWIN, ord('A'))
+            self.open_flyout(it, 'A', 'ControlCenterWindow', None)
         elif k == 'clock':
-            press_keys(VK_LWIN, ord('N'))
+            self.open_flyout(it, 'N', 'Windows.UI.Core.CoreWindow', 'Notification Center')
+
+    def open_flyout(self, it, key, cls, title):
+        """Open a Windows panel (Quick Settings with Win+A, calendar and notifications with Win+N) and move it
+        from its usual bottom-right corner to just above the dock item that was clicked."""
+        self.flyout = (it, cls, title, time.time())
+        press_keys(VK_LWIN, ord(key))
+        SetTimer(self.hwnd, T_FLYOUT, 15, None)
+
+    def on_flyout_timer(self):
+        it, cls, title, t0 = self.flyout
+        fg = GetForegroundWindow()
+        if fg and class_name(fg) == cls and (title is None or window_text(fg) == title):
+            KillTimer(self.hwnd, T_FLYOUT)
+            r, m, s = window_rect(fg), self.mon, self.scale
+            w, h = r.right - r.left, r.bottom - r.top
+            cx = self.win_x + self.side_pad + it.x + it.w / 2.0
+            x = int(max(m.left, min(m.right - w, cx - w / 2.0)))
+            bottom = m.bottom - self.margin_px - self.body_h - 12 * s     # the panel sits at the window's bottom
+            SetWindowPos(fg, None, x, int(bottom - h), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
+        elif time.time() - t0 > 1.5:
+            KillTimer(self.hwnd, T_FLYOUT)
 
     def open_tray(self):
         """Open Windows' hidden-icons popup without ever showing the taskbar: Win+B focuses the (still hidden)
@@ -3397,6 +3418,8 @@ class Dock:
                     self.request_render()
         elif tid == T_TRAY:
             self.on_tray_timer()
+        elif tid == T_FLYOUT:
+            self.on_flyout_timer()
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()

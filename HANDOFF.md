@@ -189,9 +189,16 @@ Gotchas:
     can't reach your app), then wait for the popup (`TopLevelWindowForOverflowXamlIsland`) and move it above the
     dock's ^ (`adopt_tray_popup`). When the popup closes, focus goes back to your app. Verified: taskbar visible
     in 0 of 96 samples during the click.
+  - Quick Settings (`ControlCenterWindow`, Win+A) and calendar/notifications (`Windows.UI.Core.CoreWindow`
+    titled "Notification Center", Win+N) normally open at the bottom-right. `open_flyout` / `on_flyout_timer`
+    watch for the panel to come to the front, then `SetWindowPos` it so it's centered above the clicked dock
+    item, just over the dock. These are full-height windows with their content at the bottom, so we align the
+    window's bottom edge. Their look is Windows' own; restyling would need our own panels (see Ideas).
 
 ## Ideas and open items
 
 - A dock on other monitors.
 - Optional icon badges for apps that expose counts in their window titles.
 - A settings window, instead of menus plus the JSON file.
+- Our own glass Quick Settings panel (volume and brightness sliders, Wi-Fi and Bluetooth toggles) to replace
+  Windows' panel, which can be moved but not restyled.
