@@ -58,6 +58,21 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   its spot (for example, a maximized window), it slides away; push the mouse to the bottom edge to bring it back.
   It also moves out of the way for full-screen videos and games.
 
+## Jump to your last app (four-finger swipe)
+
+Press **Ctrl+Alt+Shift+L** and GlassDock switches straight to the last app you used, with a smooth fade.
+Press it again to flip back, like a quick Cmd+Tab on a Mac. Other windows of the app you're in are skipped.
+
+To trigger it with a four-finger swipe:
+
+1. Open **Settings → Bluetooth & devices → Touchpad → Advanced gestures**.
+2. Under **Configure four-finger gestures**, set **Swipe left** to **Custom shortcut**. Click **Start recording**,
+   press Ctrl+Alt+Shift+L, then click **Stop recording**.
+3. Do the same for **Swipe right**.
+
+This replaces Windows' default four-finger swipe, which switches virtual desktops. To use a different shortcut,
+change `last_app_hotkey` in the settings file. To turn off the fade, set `switch_animation` to `false`.
+
 ## Options
 
 Right-click an empty part of the dock: icon size, dark or light glass, frosted glass, corner roundness (subtle,

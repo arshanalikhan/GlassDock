@@ -460,6 +460,30 @@ UI_FONTS = ('Segoe UI Variable Text', 'Segoe UI')
 
 T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOUT, T_SOON, T_PANEL = range(1, 11)
 WM_APP_PANEL = 0x8000 + 5   # brightness helper has news for the quick panel
+T_SWITCH = 11
+WM_HOTKEY = 0x0312
+HOTKEY_LAST_APP = 1
+
+
+def parse_hotkey(text):
+    """'ctrl+alt+shift+L' -> (modifiers, virtual key) for RegisterHotKey; None if it can't be parsed."""
+    mods, vk = 0x4000, None   # MOD_NOREPEAT
+    for part in (text or '').lower().replace(' ', '').split('+'):
+        if part in ('ctrl', 'control'):
+            mods |= 0x2
+        elif part == 'alt':
+            mods |= 0x1
+        elif part == 'shift':
+            mods |= 0x4
+        elif part in ('win', 'windows'):
+            mods |= 0x8
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part.upper())
+        elif part.startswith('f') and part[1:].isdigit() and 1 <= int(part[1:]) <= 24:
+            vk = 0x6F + int(part[1:])
+        else:
+            return None
+    return (mods, vk) if vk else None
 
 
 def lo_word_signed(v):
@@ -1187,6 +1211,8 @@ DEFAULTS = {
     'show_taskview': False,
     'show_battery_percent': True,
     'show_date': True,
+    'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
+    'switch_animation': True,
     'start_with_windows': False,
     'margin': 8,
     'pins': None,
@@ -2190,6 +2216,9 @@ class Dock:
         ShowWindow(self.body, SW_SHOWNOACTIVATE)
         ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
         RegisterShellHookWindow(self.hwnd)
+        self.mru = [wi.hwnd for wi in getattr(self, '_last_infos', [])]   # most recently used first (z-order)
+        self.switcher = SwitchOverlay(self)
+        self.register_hotkey()
         self.update_appbar()
         if self.cfg.get('hide_windows_taskbar', True):
             self.taskbar.engage()
@@ -2497,6 +2526,7 @@ class Dock:
         fg = GetForegroundWindow()
         if fg and fg not in self.own:
             self.last_fg = GetAncestor(fg, GA_ROOTOWNER) or fg
+            self.note_used(self.last_fg)
         a = None
         if self.last_fg:
             for g in self.group_list:
@@ -3426,6 +3456,40 @@ class Dock:
         top = m.bottom - self.margin_px - self.body_h
         return r.bottom > top and r.top < m.bottom and r.right > self.bx and r.left < self.bx + self.body_w
 
+    def register_hotkey(self):
+        fn(user32, 'UnregisterHotKey', BOOL, HWND, c_int)(self.hwnd, HOTKEY_LAST_APP)
+        hk = parse_hotkey(self.cfg.get('last_app_hotkey'))
+        if hk and not fn(user32, 'RegisterHotKey', BOOL, HWND, c_int, UINT, UINT)(self.hwnd, HOTKEY_LAST_APP, *hk):
+            log('could not register the last-app shortcut %r (another app may use it)' % self.cfg.get('last_app_hotkey'))
+
+    def note_used(self, hwnd):
+        mru = getattr(self, 'mru', None)
+        if mru is None or not hwnd:
+            return
+        if mru and mru[0] == hwnd:
+            return
+        if hwnd in mru:
+            mru.remove(hwnd)
+        mru.insert(0, hwnd)
+        del mru[60:]
+
+    def switch_to_last(self):
+        """Mac-style: go straight to the last *app* you used (another window of the current app doesn't count)."""
+        fg = GetForegroundWindow()
+        cur = (GetAncestor(fg, GA_ROOTOWNER) or fg) if fg and fg not in self.own else self.last_fg
+        group_of = {h: g for g in self.group_list for h in g.windows}
+        cur_group = group_of.get(cur)
+        zorder = [h for g in self.group_list for h in g.windows]
+        for h in list(self.mru) + zorder:
+            g = group_of.get(h)
+            if h != cur and g is not None and g is not cur_group and IsWindow(h):
+                prev = cur if cur and IsWindow(cur) and not IsIconic(cur) and IsWindowVisible(cur) else None
+                if self.cfg.get('switch_animation', True) and prev:
+                    self.switcher.go(prev, h)
+                else:
+                    self.activate(h)
+                return
+
     def on_shell(self, code, hwnd):
         if code in (HSHELL_WINDOWACTIVATED, HSHELL_RUDEAPPACTIVATED):
             if hwnd:
@@ -3469,6 +3533,8 @@ class Dock:
             self.on_flyout_timer()
         elif tid == T_PANEL:
             self.panel.watch()
+        elif tid == T_SWITCH:
+            self.switcher.frame()
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()
@@ -3605,6 +3671,10 @@ class Dock:
         if msg in (WM_DISPLAYCHANGE, WM_DPICHANGED):
             self.icon_px_cache = None
             self.relayout()
+            return 0
+        if msg == WM_HOTKEY:
+            if wp == HOTKEY_LAST_APP:
+                self.switch_to_last()
             return 0
         if msg == WM_APP_HANDOVER:
             self.quit(handover=True)
@@ -3819,6 +3889,77 @@ class Preview:
                 self.d.request_render()
             return 0
         return None
+
+
+# =============================================================================
+#  Last-app switch transition
+# =============================================================================
+
+class SwitchOverlay:
+    """Smooth hand-off when jumping to the last app: the new app is brought to the front at once, while a live
+    snapshot of the app you're leaving (a DWM thumbnail on a transparent, click-through window above everything)
+    shrinks slightly and fades out over it."""
+
+    DURATION = 0.24
+
+    def __init__(self, dock):
+        self.d = dock
+        ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP
+        self.hwnd = CreateWindowExW(ex, CLS_BODY, 'GlassDock switch', WS_POPUP, 0, 0, 1, 1, None, None,
+                                    dock.hinst, None)
+        for attr, val in ((DWMWA_TRANSITIONS_FORCEDISABLED, 1), (DWMWA_EXCLUDED_FROM_PEEK, 1),
+                          (DWMWA_BORDER_COLOR, 0xFFFFFFFE), (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)):
+            dwm_set(self.hwnd, attr, val)
+        dock.own.add(self.hwnd)
+        self.thumb = None
+
+    def go(self, prev, target):
+        self.finish()
+        m = self.d.mon
+        r = window_rect(prev)
+        self.rect = (r.left - m.left, r.top - m.top, r.right - m.left, r.bottom - m.top)
+        SetWindowPos(self.hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        th = HANDLE()
+        if DwmRegisterThumbnail(self.hwnd, prev, byref(th)) == 0 and th:
+            self.thumb = th
+            self.t0 = time.time()
+            self.apply(1.0, 255)
+        self.d.activate(target)
+        if self.thumb:
+            SetTimer(self.d.hwnd, T_SWITCH, 10, None)
+        else:
+            self.finish()
+
+    def apply(self, scale, opacity):
+        l, t, r, b = self.rect
+        cx, cy, w, h = (l + r) / 2.0, (t + b) / 2.0, (r - l) * scale, (b - t) * scale
+        props = DWM_THUMBNAIL_PROPERTIES()
+        props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE
+        props.rcDestination = wt.RECT(int(cx - w / 2), int(cy - h / 2), int(cx + w / 2), int(cy + h / 2))
+        props.opacity = max(0, min(255, int(opacity)))
+        props.fVisible = True
+        DwmUpdateThumbnailProperties(self.thumb, byref(props))
+
+    def frame(self):
+        if not self.thumb:
+            KillTimer(self.d.hwnd, T_SWITCH)
+            return
+        p = min(1.0, (time.time() - self.t0) / self.DURATION)
+        e = 1 - (1 - p) ** 3        # ease out
+        self.apply(1.0 - 0.06 * e, 255 * (1 - e))
+        if p >= 1.0:
+            self.finish()
+
+    def finish(self):
+        KillTimer(self.d.hwnd, T_SWITCH)
+        if self.thumb:
+            try:
+                DwmUnregisterThumbnail(self.thumb)
+            except OSError:
+                pass
+            self.thumb = None
+        ShowWindow(self.hwnd, SW_HIDE)
 
 
 # =============================================================================

@@ -207,6 +207,18 @@ Gotchas:
     - Verified: volume and brightness 10 → 20 → 10, read back from Windows.
   - Clock: calendar and notifications (Win+N) open at the right again, unmoved, as the user prefers.
     `open_flyout` now only serves **More** in the Quick Settings panel.
+  - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
+    The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
+    touchpad gestures directly.
+    - `switch_to_last` picks the first window in the MRU list (`note_used`, fed by `update_active`, seeded from
+      z-order) that belongs to a different app group than the current one.
+    - `SwitchOverlay` makes it smooth: it activates the target at once, while a DWM thumbnail of the app you're
+      leaving shrinks 6% and fades out over 0.24 s. The thumbnail sits on a transparent, click-through,
+      `WS_EX_NOREDIRECTIONBITMAP` window.
+    - Why the old app fades out rather than the new one zooming in: Chromium and Electron apps stop painting when
+      fully covered, so a thumbnail of the incoming window could be blank.
+    - Verified: Claude → Gemini → Claude with the shortcut. The fade itself wasn't captured on screen (the
+      screenshot tool starts too slowly).
 
 ## Ideas and open items
 
