@@ -2593,20 +2593,19 @@ class Dock:
             press_keys(VK_LWIN, ord('N'))
 
     def open_tray(self):
-        """Show the real taskbar for a moment and open its hidden-icons area."""
+        """Open Windows' hidden-icons popup without ever showing the taskbar: Win+B focuses the (still hidden)
+        tray, then Enter opens the popup. Enter is only sent once the tray really has focus, so it can't land in
+        the app you were using."""
         self.tray_prev = self.last_fg
         self.tray_popup = None
-        self.taskbar.reveal(3.0)
+        self.tray_step = 'focus'
+        self.tray_t0 = time.time()
         press_keys(VK_LWIN, ord('B'))
-        SetTimer(self.hwnd, T_TRAYKEY, 180, None)
-        SetTimer(self.hwnd, T_TRAY, 40, None)
+        SetTimer(self.hwnd, T_TRAY, 15, None)
 
     def adopt_tray_popup(self, popup):
-        """The hidden-icons popup is open: hide the Windows taskbar again and move the popup above our ^ button."""
+        """The hidden-icons popup is open: move it above our ^ button."""
         self.tray_popup = popup
-        tb = FindWindowW('Shell_TrayWnd', None)
-        if tb:
-            ShowWindow(tb, SW_HIDE)
         it = next((i for i in self.items if i.kind == 'tray'), None)
         if it is None:
             return
@@ -2617,33 +2616,46 @@ class Dock:
         y = int(m.bottom - self.margin_px - self.body_h - 10 * s - h)
         SetWindowPos(popup, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)   # 0x4 = SWP_NOZORDER
 
-    def on_tray_timer(self):
-        if not self.taskbar.active:
-            KillTimer(self.hwnd, T_TRAY)
-            return
-        fg = GetForegroundWindow()
-        cls = class_name(fg) if fg else ''
-        x, y = cursor_pos()
-        busy = cls in TRAY_CLASSES and cls not in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd')
+    @staticmethod
+    def visible_tray_popup():
         for name in ('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'):
             h = FindWindowW(name, None)
             if h and IsWindowVisible(h) and not is_cloaked(h):
-                busy = True
-                if getattr(self, 'tray_popup', None) != h:
-                    self.adopt_tray_popup(h)
-        if getattr(self, 'tray_popup', None):
-            x, y = -99999, -99999     # the taskbar is hidden again: only the popup keeps this going
-        for h in TaskbarControl.windows():
-            r = window_rect(h)
-            if IsWindowVisible(h) and r.left <= x < r.right and r.top <= y < r.bottom:
-                busy = True
-        if busy:
-            self.taskbar.reveal_until = max(self.taskbar.reveal_until, time.time() + 0.8)
-        if not self.taskbar.revealing():
+                return h
+        return None
+
+    def on_tray_timer(self):
+        fg = GetForegroundWindow()
+        cls = class_name(fg) if fg else ''
+        waited = time.time() - self.tray_t0
+        popup = self.visible_tray_popup()
+        if self.tray_step == 'focus':
+            if cls == 'Shell_TrayWnd':
+                press_keys(VK_RETURN)
+                self.tray_step, self.tray_t0 = 'open', time.time()
+            elif waited > 0.8:
+                self.tray_step = 'done'           # the tray never got focus: send nothing
+        elif self.tray_step == 'open':
+            if popup:
+                self.adopt_tray_popup(popup)
+                self.tray_step = 'shown'
+                KillTimer(self.hwnd, T_TRAY)
+                SetTimer(self.hwnd, T_TRAY, 200, None)
+            elif waited > 1.2:
+                self.tray_step = 'done'
+        elif self.tray_step == 'shown':
+            if popup:
+                if popup != self.tray_popup:
+                    self.adopt_tray_popup(popup)
+                return
+            if cls in TRAY_CLASSES and cls not in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+                return                          # e.g. a tray icon's right-click menu is open
+            self.tray_step = 'done'
+        if self.tray_step == 'done':
             KillTimer(self.hwnd, T_TRAY)
             self.taskbar.enforce()
-            # hand keyboard focus back to the app that had it
-            if cls in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+            # the hidden tray may still hold keyboard focus: hand it back to the app you were using
+            if class_name(GetForegroundWindow() or 0) in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
                 prev = getattr(self, 'tray_prev', None)
                 if prev and IsWindow(prev):
                     self.activate(prev)
@@ -3385,9 +3397,6 @@ class Dock:
                     self.request_render()
         elif tid == T_TRAY:
             self.on_tray_timer()
-        elif tid == T_TRAYKEY:
-            KillTimer(self.hwnd, T_TRAYKEY)
-            press_keys(VK_RETURN)
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()
