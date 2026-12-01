@@ -66,9 +66,11 @@ Press it again to flip back, like a quick Cmd+Tab on a Mac. Other windows of the
 To trigger it with a four-finger swipe:
 
 1. Open **Settings → Bluetooth & devices → Touchpad → Advanced gestures**.
-2. Under **Configure four-finger gestures**, set **Swipe left** to **Custom shortcut**. Click **Start recording**,
-   press Ctrl+Alt+Shift+L, then click **Stop recording**.
-3. Do the same for **Swipe right**.
+2. Under **Configure four-finger gestures**, open the dropdown next to **Swipe left**. The list scrolls:
+   **Custom shortcut** is near the bottom, below the volume options. Choose it.
+3. Click **Start recording**, press **Ctrl+Alt+Shift+L** together, then click **Stop recording**.
+4. Do the same for **Swipe right**.
+5. Try it: inside any app, swipe with four fingers, and you land in your last app. Swipe again to flip back.
 
 This replaces Windows' default four-finger swipe, which switches virtual desktops. To use a different shortcut,
 change `last_app_hotkey` in the settings file. To turn off the fade, set `switch_animation` to `false`.
