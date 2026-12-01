@@ -461,6 +461,7 @@ UI_FONTS = ('Segoe UI Variable Text', 'Segoe UI')
 T_ANIM, T_TICK, T_REFRESH, T_AUTOHIDE, T_PREV_SHOW, T_PREV_HIDE, T_TRAY, T_FLYOUT, T_SOON, T_PANEL = range(1, 11)
 WM_APP_PANEL = 0x8000 + 5   # brightness helper has news for the quick panel
 T_SWITCH = 11
+T_SEARCH = 12
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
 
@@ -2145,6 +2146,7 @@ class Dock:
         self.luma = None          # brightness behind the dock (adaptive glass tint)
         self.appbar_fs = False
         self.hide_offset = self.hide_target = 0.0
+        self.shift_x = self.shift_target = 0.0   # sideways slide while Windows Search sits beside the dock
         self.hide_since = 0.0
         self.menu_open = False
         self.tick_n = 0
@@ -2225,6 +2227,7 @@ class Dock:
         if self.cfg.get('start_with_windows'):
             set_autostart(True)
         SetTimer(self.hwnd, T_TICK, 1000, None)
+        SetTimer(self.hwnd, T_SEARCH, 60, None)
         if self.cfg.get('autohide'):
             SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
         log('GlassDock started; %d apps on the dock' % len(self.group_list))
@@ -2366,7 +2369,7 @@ class Dock:
     def place(self):
         m = self.mon
         bw, bh = self.body_w, self.body_h
-        bx = m.left + (m.right - m.left - bw) // 2
+        bx = m.left + (m.right - m.left - bw) // 2 + int(round(self.shift_x))
         by = m.bottom - self.margin_px - bh + int(round(self.hide_offset))
         self.bx, self.by = bx, by
         self.win_x, self.win_y = bx - self.side_pad, by - self.top_extra
@@ -2984,6 +2987,14 @@ class Dock:
                     g.launch_t = 0.0
         if any(g for g in self.group_list if g.windows and any(h in self.flashing for h in g.windows)):
             busy = True
+        dx = self.shift_target - self.shift_x
+        if abs(dx) > 0.5:
+            self.shift_x += dx * 0.24
+            busy = True
+            self.place()
+        elif self.shift_x != self.shift_target:
+            self.shift_x = self.shift_target
+            self.place()
         d = self.hide_target - self.hide_offset
         if abs(d) > 0.5:
             self.hide_offset += d * 0.28
@@ -3434,7 +3445,8 @@ class Dock:
         # at the bottom edge, or (once it's up) anywhere between the dock's top and the screen's bottom
         near = in_x and (y >= m.bottom - 2 or
                          (self.hide_target == 0.0 and y >= m.bottom - self.margin_px - self.body_h - 6 * s))
-        over = self.mouse is not None or self.menu_open or self.preview.visible or self.pressing or self.panel.visible
+        over = (self.mouse is not None or self.menu_open or self.preview.visible or self.pressing or self.panel.visible
+                or self.shift_target != 0.0)
         if near or over or not self.active_window_needs_space():
             self.hide_since = time.time()
             if self.hide_target != 0.0:
@@ -3457,6 +3469,32 @@ class Dock:
         m = self.mon
         top = m.bottom - self.margin_px - self.body_h
         return r.bottom > top and r.top < m.bottom and r.right > self.bx and r.left < self.bx + self.body_w
+
+    def watch_search(self):
+        """When Windows Search is open, slide the dock left and sit the Search panel beside it, so Windows'
+        search box (bottom-left of that panel) lines up next to the dock instead of covering it."""
+        fg = GetForegroundWindow()
+        search = fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and window_text(fg) == 'Search'
+        if search and not self.fs_hidden:
+            s, m = self.scale, self.mon
+            r = window_rect(fg)
+            w = r.right - r.left
+            gap = int(18 * s)
+            total = self.body_w + gap + w
+            left = m.left + max(int(8 * s), (m.right - m.left - total) // 2)
+            target = left - (m.left + (m.right - m.left - self.body_w) // 2)
+            if target != self.shift_target:
+                self.shift_target = float(target)
+                self.hide_target = 0.0
+                self.preview.hide()
+                self.panel.hide()
+                self.start_anim()
+            want_x = int(left + self.body_w + gap)
+            if r.left != want_x:
+                SetWindowPos(fg, None, want_x, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
+        elif self.shift_target != 0.0:
+            self.shift_target = 0.0
+            self.start_anim()
 
     def register_hotkey(self):
         fn(user32, 'UnregisterHotKey', BOOL, HWND, c_int)(self.hwnd, HOTKEY_LAST_APP)
@@ -3537,6 +3575,8 @@ class Dock:
             self.panel.watch()
         elif tid == T_SWITCH:
             self.switcher.frame()
+        elif tid == T_SEARCH:
+            self.watch_search()
         elif tid == T_SOON:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()

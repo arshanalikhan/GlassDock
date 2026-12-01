@@ -208,6 +208,12 @@ Gotchas:
   - Clock: calendar and notifications (Win+N) open against the right edge, as the user prefers. Windows reuses
     that panel and keeps its last position, so after the earlier move it stayed near the middle. The clock now uses
     `open_flyout(..., align_right=True)` to pin it to the right edge, just above the dock, every time.
+  - Windows Search side by side: its panel (`Windows.UI.Core.CoreWindow` titled "Search", about 1,500 px wide,
+    reaching the bottom of the screen, with its search box at the bottom-left) used to cover the dock.
+    `watch_search` (60 ms timer `T_SEARCH`) centres the dock plus the panel as one row: the dock slides left
+    (`shift_x` → `shift_target`, animated in `on_anim`, applied in `place`) and the panel is `SetWindowPos`'d
+    so its box sits right of the dock. When Search closes, the dock slides back. Works for the dock's button and
+    Win+S. The slide is large (about 770 px) because the panel is wide.
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.
