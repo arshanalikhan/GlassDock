@@ -205,8 +205,9 @@ Gotchas:
     - Battery footer and a settings gear.
     - Closes on any click outside (polled with `GetAsyncKeyState` in `watch`), or by clicking the status icons again.
     - Verified: volume and brightness 10 → 20 → 10, read back from Windows.
-  - Clock: calendar and notifications (Win+N) open at the right again, unmoved, as the user prefers.
-    `open_flyout` now only serves **More** in the Quick Settings panel.
+  - Clock: calendar and notifications (Win+N) open against the right edge, as the user prefers. Windows reuses
+    that panel and keeps its last position, so after the earlier move it stayed near the middle. The clock now uses
+    `open_flyout(..., align_right=True)` to pin it to the right edge, just above the dock, every time.
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.

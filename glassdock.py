@@ -2662,24 +2662,26 @@ class Dock:
             else:
                 self.panel.show(it)
         elif k == 'clock':
-            press_keys(VK_LWIN, ord('N'))   # calendar and notifications stay at the right, where Windows puts them
+            # calendar and notifications open at the right edge. Windows reuses this panel and keeps wherever
+            # it was last placed, so pin it to the right every time
+            self.open_flyout(it, 'N', 'Windows.UI.Core.CoreWindow', 'Notification Center', align_right=True)
 
-    def open_flyout(self, it, key, cls, title):
-        """Open a Windows panel (Quick Settings with Win+A, calendar and notifications with Win+N) and move it
-        from its usual bottom-right corner to just above the dock item that was clicked."""
-        self.flyout = (it, cls, title, time.time())
+    def open_flyout(self, it, key, cls, title, align_right=False):
+        """Open a Windows panel (Quick Settings with Win+A, calendar and notifications with Win+N) and place it
+        just above the dock: centred on the clicked item, or against the right edge of the screen."""
+        self.flyout = (it, cls, title, time.time(), align_right)
         press_keys(VK_LWIN, ord(key))
         SetTimer(self.hwnd, T_FLYOUT, 15, None)
 
     def on_flyout_timer(self):
-        it, cls, title, t0 = self.flyout
+        it, cls, title, t0, align_right = self.flyout
         fg = GetForegroundWindow()
         if fg and class_name(fg) == cls and (title is None or window_text(fg) == title):
             KillTimer(self.hwnd, T_FLYOUT)
             r, m, s = window_rect(fg), self.mon, self.scale
             w, h = r.right - r.left, r.bottom - r.top
             cx = self.win_x + self.side_pad + it.x + it.w / 2.0
-            x = int(max(m.left, min(m.right - w, cx - w / 2.0)))
+            x = m.right - w if align_right else int(max(m.left, min(m.right - w, cx - w / 2.0)))
             bottom = m.bottom - self.margin_px - self.body_h - 12 * s     # the panel sits at the window's bottom
             SetWindowPos(fg, None, x, int(bottom - h), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
         elif time.time() - t0 > 1.5:
