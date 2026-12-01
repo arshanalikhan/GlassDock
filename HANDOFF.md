@@ -11,7 +11,7 @@ Nothing is installed, and it never goes online.
 - **Machine:** 2880×1800 laptop at 175% scaling, Windows 11 26H2 (build 26300). Dark theme. The Windows taskbar was
   already set to auto-hide before GlassDock.
 - **Runs under:** `pythonw.exe` from Python 3.13, which `.pyw` files open with. It also works with Python 3.10 (`python` on PATH).
-- **Repository:** https://github.com/arshanalikhan/GlassDock (private). Commit and push after each change.
+- **Repository:** https://github.com/arshanalikhan/GlassDock (public). Commit and push after each change.
 - **Starts at sign-in:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassDock` =
   `"<Python 3.13>\pythonw.exe" "<this folder>\glassdock.py"` (the folder is on the Desktop). When `start_with_windows` is true,
   each launch rewrites this entry, so moving the folder and launching once fixes it.
@@ -176,7 +176,7 @@ Gotchas:
     - New glass look: light adaptive tint, top-lit glaze, gloss on the upper half, gradient bright rim, dark outline
       and a stronger soft shadow. The preview popup uses the same glass, with a 14 epx radius.
     - Verified: clean corners at 10× on dark and light stripes, the real wallpaper, and the preview; restore_test still passes.
-  - Published to GitHub as a private repository (`arshanalikhan/GlassDock`).
+  - Published to GitHub (`arshanalikhan/GlassDock`), then made public.
 
 ## Ideas and open items
 
