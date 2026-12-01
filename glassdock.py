@@ -2593,7 +2593,8 @@ class Dock:
         """Bring a window to the front. A minimized window comes back the way it was: maximized if it was
         maximized, otherwise at its normal size."""
         fg0 = GetForegroundWindow()
-        if fg0 and class_name(fg0) == 'Windows.UI.Core.CoreWindow' and getattr(self, '_dismissing', None) != hwnd:
+        if fg0 and class_name(fg0) == 'Windows.UI.Core.CoreWindow' and IsWindowVisible(fg0) and not is_cloaked(fg0) \
+                and getattr(self, '_dismissing', None) != hwnd:
             # Start or Search is open: Windows lets nothing come forward over it. Close it, then switch.
             self._dismissing = hwnd
             press_keys(0x1B)   # Escape
@@ -3485,7 +3486,9 @@ class Dock:
         """When Windows Search is open, slide the dock left and sit the Search panel beside it, so Windows'
         search box (bottom-left of that panel) lines up next to the dock instead of covering it."""
         fg = GetForegroundWindow()
-        search = fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and window_text(fg) == 'Search'
+        # a closed Search panel can stay "foreground" while hidden, so it must also be visible and not cloaked
+        search = (fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and window_text(fg) == 'Search'
+                  and IsWindowVisible(fg) and not is_cloaked(fg))
         if search and not self.fs_hidden:
             s, m = self.scale, self.mon
             r = window_rect(fg)
@@ -3495,6 +3498,7 @@ class Dock:
             left = m.left + max(int(8 * s), (m.right - m.left - total) // 2)
             target = left - (m.left + (m.right - m.left - self.body_w) // 2)
             if target != self.shift_target:
+                log('search open: dock slides left by %d px' % -target)
                 self.shift_target = float(target)
                 self.hide_target = 0.0
                 self.preview.hide()
@@ -3504,6 +3508,7 @@ class Dock:
             if r.left != want_x:
                 SetWindowPos(fg, None, want_x, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
         elif self.shift_target != 0.0:
+            log('search closed: dock slides back (foreground: %s)' % (class_name(fg) if fg else None))
             self.shift_target = 0.0
             self.start_anim()
 
@@ -3590,7 +3595,8 @@ class Dock:
             self.watch_search()
         elif tid == T_ACTIVATE:
             fg = GetForegroundWindow()
-            if fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and time.time() - self._pending_t0 < 1.2:
+            if fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and IsWindowVisible(fg) and not is_cloaked(fg) \
+                    and time.time() - self._pending_t0 < 1.2:
                 return   # Search/Start is still closing: wait for it
             KillTimer(self.hwnd, T_ACTIVATE)
             h = getattr(self, '_pending_activate', None)

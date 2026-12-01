@@ -219,6 +219,11 @@ Gotchas:
     `activate` failed and the dock stayed shifted. Now, if the foreground is a `Windows.UI.Core.CoreWindow`, the
     dock sends Escape and waits (`T_ACTIVATE`, polling every 40 ms, up to 1.2 s) until the panel has closed,
     then switches. Verified: Search open → click Gemini → Gemini in front, with the dock back at centre.
+  - The user once saw the dock stay slid left after Search vanished; I couldn't reproduce it. Likely cause: Windows
+    can keep a closed Search panel as the foreground window while it's hidden. Search (and the
+    "Start/Search is open" check in `activate`) now count only when the panel is visible and not cloaked.
+    The slides are logged ("search open: dock slides left …" / "search closed: …"), so if it happens again
+    the log shows why.
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.
