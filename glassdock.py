@@ -2632,7 +2632,7 @@ class Dock:
             else:
                 self.panel.show(it)
         elif k == 'clock':
-            self.open_flyout(it, 'N', 'Windows.UI.Core.CoreWindow', 'Notification Center')
+            press_keys(VK_LWIN, ord('N'))   # calendar and notifications stay at the right, where Windows puts them
 
     def open_flyout(self, it, key, cls, title):
         """Open a Windows panel (Quick Settings with Win+A, calendar and notifications with Win+N) and move it
