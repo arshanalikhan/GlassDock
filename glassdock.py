@@ -542,6 +542,12 @@ def press_keys(*vks):
         keybd_event(vk, 0, KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk == VK_LWIN else 0), 0)
 
 
+def close_window(hwnd):
+    """Close a window the way its own X button does (SC_CLOSE); some apps ignore a bare WM_CLOSE from outside."""
+    if not PostMessageW(hwnd, WM_SYSCOMMAND, 0xF060, 0):
+        PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
 def shell_open(target, args=None):
     try:
         r = ShellExecuteW(None, None, target, args or None, None, SW_SHOWNORMAL)
@@ -2612,7 +2618,10 @@ class Dock:
             wp.length = sizeof(wp)
             to_max = GetWindowPlacement(hwnd, byref(wp)) and (wp.flags & WPF_RESTORETOMAXIMIZED)
             # SW_SHOWMAXIMIZED can't be undone by a second restore (SW_RESTORE on a maximized window shrinks it)
-            ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED if to_max else SW_RESTORE)
+            if not ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED if to_max else SW_RESTORE):
+                # some windows (e.g. Task Manager) refuse ShowWindow from other apps but accept the same
+                # restore request their own title bar sends; it restores to how it was, maximized or not
+                PostMessageW(hwnd, WM_SYSCOMMAND, 0xF120, 0)   # SC_RESTORE
         if not SetForegroundWindow(hwnd) or GetForegroundWindow() != hwnd:
             # Windows' focus-stealing lock: clicks on the dock (which never takes focus) don't count as permission.
             # Holding Alt during the switch does; the Alt-up lands in the new window without its matching
@@ -2809,9 +2818,9 @@ class Dock:
         if wins:
             m.sep()
             if len(wins) == 1:
-                m.add('Close window', lambda: PostMessageW(wins[0], WM_CLOSE, 0, 0))
+                m.add('Close window', lambda: close_window(wins[0]))
             else:
-                m.add('Close all windows', lambda: [PostMessageW(h, WM_CLOSE, 0, 0) for h in wins])
+                m.add('Close all windows', lambda: [close_window(h) for h in wins])
         return m
 
     def status_menu(self):
@@ -3954,7 +3963,7 @@ class Preview:
             if i >= 0:
                 h = self.cards[i][0]
                 if close or msg == WM_MBUTTONUP:
-                    PostMessageW(h, WM_CLOSE, 0, 0)
+                    close_window(h)
                     g = self.group
                     self.hide()
                     SetTimer(self.d.hwnd, T_REFRESH, 250, None)

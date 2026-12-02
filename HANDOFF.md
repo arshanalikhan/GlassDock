@@ -231,6 +231,12 @@ Gotchas:
     re-centred. `activate` again closes any `CoreWindow` (visible or not) with Escape before switching.
     Verified: Start open → click Edge opens Edge with the dock unmoved; Search open → click Gemini opens Gemini;
     a flashing Edge opens on click.
+  - Admin apps (Task Manager auto-elevates for admin users): UIPI blocks the dock (medium integrity) from
+    `ShowWindowAsync` (fails with access denied) and from plain `WM_CLOSE`, but `WM_SYSCOMMAND` gets through.
+    So a minimized window falls back to `SC_RESTORE` when `ShowWindowAsync` fails, and closing uses
+    `close_window()` = `SC_CLOSE`, falling back to `WM_CLOSE`. Verified: minimized Task Manager restores from the
+    dock. Test caveat: while an elevated window is in front, UIPI also drops `mouse_event` input injected by
+    test scripts, so click tests can't run against it (real clicks are fine).
   - Jump to last app: `RegisterHotKey` for `last_app_hotkey` (default Ctrl+Alt+Shift+L, `parse_hotkey`).
     The user maps four-finger swipe left/right to it in Windows' Advanced gestures, because apps can't read
     touchpad gestures directly.
