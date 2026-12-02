@@ -1,6 +1,25 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-01, 23:50 IST. Update this file with every change.
+**Last updated:** 2026-12-02, 11:35 IST. Update this file with every change.
+
+## Status: paused (2026-12-02)
+
+The user stopped GlassDock because of open bugs. It was stopped with `--restore`, so the Windows taskbar is back,
+and `start_with_windows` is off (the HKCU Run entry is removed). To resume: double-click `Start GlassDock.pyw`,
+then turn **Start with Windows** back on from the dock's menu.
+
+Open bugs and unverified items, to fix next:
+1. **Search side-by-side:** the dock once stayed slid left after Search closed, and I couldn't reproduce it.
+   Visibility checks and logging were added ("search open/closed" lines); check the log if it recurs.
+2. **Apps not opening (flashing orange):** fixed for Start being mistaken for Search (decision log, 2026-12-02),
+   but not yet confirmed with the user's real clicks.
+3. **Admin apps (Task Manager):** restore from the dock is verified. Minimize and close from the dock are
+   unverified, because Windows blocks test-script clicks while an admin window is in front.
+4. **System dialogs** (e.g. Shell Infrastructure Host's error box during a Claude app update) show up as their
+   own app on the dock. That's correct behaviour, but it confused the user; consider a clearer name or icon.
+5. **Last-app switch fade** has never been seen in a screenshot (too quick to capture); confirm it looks smooth.
+6. The four-finger swipe is still mapped to Ctrl+Alt+Shift+L in Windows' touchpad settings. It does nothing
+   while the dock is off.
 
 ## What it is
 
