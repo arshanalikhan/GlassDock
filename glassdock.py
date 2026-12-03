@@ -300,6 +300,7 @@ RegisterWindowMessageW = fn(user32, 'RegisterWindowMessageW', UINT, wt.LPCWSTR)
 RegisterShellHookWindow = fn(user32, 'RegisterShellHookWindow', BOOL, HWND)
 DeregisterShellHookWindow = fn(user32, 'DeregisterShellHookWindow', BOOL, HWND)
 keybd_event = fn(user32, 'keybd_event', None, c_ubyte, c_ubyte, DWORD, ctypes.c_size_t)
+mouse_event = fn(user32, 'mouse_event', None, DWORD, DWORD, DWORD, DWORD, ctypes.c_size_t)
 LoadCursorW = fn(user32, 'LoadCursorW', HANDLE, wt.HINSTANCE, c_void_p)
 SetWinEventHook = fn(user32, 'SetWinEventHook', HANDLE, DWORD, DWORD, wt.HMODULE, WINEVENTPROC, DWORD, DWORD, DWORD)
 UnhookWinEvent = fn(user32, 'UnhookWinEvent', BOOL, HANDLE)
@@ -457,8 +458,11 @@ TPM_NONOTIFY = 0x80
 
 VK_TAB = 0x09
 VK_RETURN = 0x0D
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_LWIN = 0x5B
+VK_RWIN = 0x5C
 VK_VOLUME_MUTE = 0xAD
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
@@ -512,6 +516,8 @@ T_SWITCH = 11
 T_SEARCH = 12
 T_ACTIVATE = 13
 T_REFOCUS = 14
+T_HOTKEY = 15
+FLASH_PULSE = 5.0   # seconds an orange "needs attention" mark pulses before it stays steady (and stops redrawing)
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
 
@@ -589,6 +595,12 @@ def press_keys(*vks):
         keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk == VK_LWIN else 0, 0)
     for vk in reversed(vks):
         keybd_event(vk, 0, KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk == VK_LWIN else 0), 0)
+
+
+def send_empty_input():
+    """A mouse event with no movement and no buttons. Windows lets the app that sent the last input change the
+    foreground window, so this gives the dock that permission without anything reaching another app."""
+    mouse_event(0, 0, 0, 0, 0)
 
 
 def close_window(hwnd):
@@ -2256,7 +2268,8 @@ class Dock:
         self.drag_remove = False
         self.anim_on = False
         self.surface = None
-        self.flashing = set()
+        self.flashing = {}        # window -> when Windows last flashed it; orange on the dock until you switch to it
+        self.hotkey_t0 = 0.0
         self.last_fg = None
         self.click_fg = None      # the window you were using when a click gave the dock focus
         self.active_group = None
@@ -2587,7 +2600,7 @@ class Dock:
                 self.wininfo[h] = wi
             infos.append(wi)
         self._last_infos = infos
-        self.flashing &= alive
+        self.flashing = {h: t for h, t in self.flashing.items() if h in alive}
         self.build_groups(infos, layout)
 
     def build_groups(self, infos, layout=True):
@@ -2810,10 +2823,17 @@ class Dock:
                 # restore request their own title bar sends; it restores to how it was, maximized or not
                 PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0)
         if not SetForegroundWindow(hwnd) or GetForegroundWindow() != hwnd:
-            # Windows' focus-stealing lock. After a click on an app icon the dock is the active window, so the
-            # switch above just works. Other routes (the last-app shortcut, menus) may lack that permission;
-            # holding Alt during the switch gives it. The Alt-up lands in the new window without its matching
-            # Alt-down, so no menu opens there.
+            # Windows' focus-stealing lock: only the app that sent the last input may change the foreground.
+            # After a click on an app icon that's the dock, so the switch above just works. Other routes (the
+            # last-app shortcut, menus) send an empty input event first, which gives that permission without
+            # any key reaching your apps.
+            send_empty_input()
+            SetForegroundWindow(hwnd)
+        if GetForegroundWindow() != hwnd:
+            # Older fallback, which does send keys: hold Alt during the switch. The Alt-up lands in the new window
+            # without its matching Alt-down, so no menu opens there. (It's the right Alt key, which keyboard
+            # layouts with AltGr, such as English (India), turn into Ctrl+Alt.)
+            dbg('activate: falling back to the Alt key for %x' % hwnd)
             keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0)
             SetForegroundWindow(hwnd)
             keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
@@ -2834,7 +2854,7 @@ class Dock:
         dbg('activate %x (%s) from %s: in front now: %s' % (hwnd, window_text(hwnd)[:30],
                                                              class_name(fg0) if fg0 else None, GetForegroundWindow() == hwnd))
         self.last_fg = hwnd
-        self.flashing.discard(hwnd)
+        self.flashing.pop(hwnd, None)
         self.update_active()
 
     def click_app(self, g):
@@ -3224,7 +3244,9 @@ class Dock:
             for g in self.group_list:
                 if g.launch_t and now - g.launch_t > 8:
                     g.launch_t = 0.0
-        if any(g for g in self.group_list if g.windows and any(h in self.flashing for h in g.windows)):
+        # an orange mark pulses for FLASH_PULSE seconds, then stays steady, so the dock doesn't redraw forever
+        now_t = time.time()
+        if any(now_t - t < FLASH_PULSE for t in self.flashing.values()):
             busy = True
         dx = self.shift_target - self.shift_x
         if abs(dx) > 0.5:
@@ -3336,9 +3358,9 @@ class Dock:
             img = self.item_image(it)
             c.image(img, cx - size / 2.0, bottom - size - lift, size, size)
             if g is not None and g.windows:
-                flashing = any(h in self.flashing for h in g.windows)
-                if flashing:
-                    a = 0.55 + 0.45 * math.sin(now * 6)
+                flash_t = max((self.flashing[h] for h in g.windows if h in self.flashing), default=None)
+                if flash_t is not None:
+                    a = 0.55 + 0.45 * math.sin(now * 6) if now - flash_t < FLASH_PULSE else 1.0
                     col = (int(0xFF * a) << 24) | (t.flash & 0xFFFFFF)
                     w = 16 * s
                 elif g is self.active_group:
@@ -3776,6 +3798,18 @@ class Dock:
         mru.insert(0, hwnd)
         del mru[60:]
 
+    def on_hotkey_timer(self):
+        """The last-app shortcut: switch once its keys are up. A gesture or a person can hold Ctrl+Alt+Shift past
+        the moment the shortcut fires; switching then sends their key-ups to the next app, and the app you left
+        is left with Ctrl, Alt and Shift pressed but never released. (Windows corrects its own idea of which keys
+        are down, but an app that follows keys through its key messages, a web page for one, doesn't.)"""
+        held = any(GetAsyncKeyState(vk) & 0x8000 for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN))
+        if held and time.time() - self.hotkey_t0 < 1.5:
+            SetTimer(self.hwnd, T_HOTKEY, 15, None)
+            return
+        KillTimer(self.hwnd, T_HOTKEY)
+        self.switch_to_last()
+
     def switch_to_last(self):
         """Mac-style: go straight to the last *app* you used (another window of the current app doesn't count)."""
         fg = GetForegroundWindow()
@@ -3796,13 +3830,13 @@ class Dock:
     def on_shell(self, code, hwnd):
         if code in (HSHELL_WINDOWACTIVATED, HSHELL_RUDEAPPACTIVATED):
             if hwnd:
-                self.flashing.discard(hwnd)
+                self.flashing.pop(hwnd, None)
             self.update_active()
             self.check_fullscreen()
             SetTimer(self.hwnd, T_REFRESH, 80, None)
         elif code == HSHELL_FLASH:
             if hwnd and hwnd != GetForegroundWindow():
-                self.flashing.add(hwnd)
+                self.flashing[hwnd] = time.time()   # (another flash restarts the pulse)
                 self.start_anim()
         elif code in (HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HSHELL_WINDOWREPLACED, HSHELL_REDRAW):
             SetTimer(self.hwnd, T_REFRESH, 120, None)
@@ -3858,6 +3892,8 @@ class Dock:
         elif tid == T_REFOCUS:
             KillTimer(self.hwnd, T_REFOCUS)
             self.give_back_focus()
+        elif tid == T_HOTKEY:
+            self.on_hotkey_timer()
 
     def show_preview(self, it):
         cx = self.win_x + self.side_pad + it.x + it.w / 2.0
@@ -3871,7 +3907,9 @@ class Dock:
                  'scale %.2f  dock %dx%d at (%d,%d)  hidden-for-fullscreen=%s  autohide-offset=%.0f'
                  % (self.scale, self.body_w, self.body_h, self.bx, self.by, self.fs_hidden, self.hide_offset),
                  'windows taskbar: hidden=%s revealing=%s' % (self.taskbar.active, self.taskbar.revealing()),
-                 'active app: %s' % (self.active_group.name if self.active_group else '-')]
+                 'active app: %s' % (self.active_group.name if self.active_group else '-'),
+                 'animating: %s  flashing: %s' % (self.anim_on, ', '.join(sorted(
+                     {g.name for g in self.group_list if any(h in self.flashing for h in g.windows)})) or '-')]
         # where each button's centre is on screen (for test scripts that click the dock)
         centre, n_sep = {}, 0
         for it in self.items:
@@ -4012,7 +4050,8 @@ class Dock:
             return 0
         if msg == WM_HOTKEY:
             if wp == HOTKEY_LAST_APP:
-                self.switch_to_last()
+                self.hotkey_t0 = time.time()
+                self.on_hotkey_timer()
             return 0
         if msg == WM_APP_HANDOVER:
             self.quit(handover=True)

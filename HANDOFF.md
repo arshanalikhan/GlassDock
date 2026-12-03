@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-03, 20:15 IST. Update this file with every change.
+**Last updated:** 2026-12-03, 20:45 IST. Update this file with every change.
 
 ## Status: running again (2026-12-03)
 
@@ -30,6 +30,13 @@ The open bugs from 2026-12-02, and what came of them:
 
 Verified on 2026-12-03: `dev\regression_test.py` 29 of 29, `dev\admin_app_test.py` 5 of 5, and quitting brings
 back the Windows taskbar (auto-hide, as before) with the notifications panel at the right edge.
+
+**Open: two-finger scrolling "freezes"** (reported 2026-12-03 in Claude; on 2026-12-02, up/down swipes flipped Edge
+back and forward). Not reproduced: scripts can't produce touchpad scrolling. Two dock bugs that were active then
+are fixed (change log, 2026-12-03 evening): an endless redraw at about 20% of a CPU core, and stray key presses
+into apps on every four-finger swipe. Ruled out by tests: the switch overlay catching scrolls, stuck keys system-wide,
+memory pressure, app hangs. If it happens again, quit the dock and try the same scroll: that tells the dock and the
+app apart.
 
 ## What it is
 
@@ -185,13 +192,22 @@ All of this was verified live on this machine.
     - Menus: the chosen action runs while the menu still has focus, so whatever it opens comes to the front.
     - The preview's window cards take focus the same way; its × doesn't.
     - Alt+F4 while the dock briefly has focus is ignored (`SC_CLOSE`), so it can't quit the dock.
-    - Holding Alt stays as the fallback for switches that don't start with a click (the last-app shortcut).
+    - Switches that don't start with a click (the last-app shortcut, menus) first send an empty mouse event
+      (`send_empty_input`): Windows lets the app that sent the last input change the foreground, and no key
+      reaches any app. Holding (right) Alt is only the last fallback. On the English (India) layout, right Alt
+      is AltGr, so it used to press Ctrl+Alt into the app you left on every four-finger swipe.
+    - The last-app shortcut switches only once Ctrl, Alt, Shift and Win are up (`on_hotkey_timer`, at most
+      1.5 s), so their key-ups reach the app you're leaving instead of the next one.
 12. **Windows' calendar and notifications panel** (`Windows.UI.Core.CoreWindow` titled "Notification Center")
     reopens at its last position and size. Once the dock had moved it, Windows' own taskbar opened it in the wrong
     place, cut off at the top. It can only be moved or resized while closed (cloaked); resizing an open one closes
     it. So the dock sizes and places it for the space above the dock just before sending Win+N
     (`preplace_notifications`), and quitting, `--restore` and the crash restore put it back at the right edge above
     the taskbar (`restore_shell_panels`). Windows places Start, Search and Quick Settings afresh each time.
+13. **The orange "needs attention" mark pulses for 5 s (`FLASH_PULSE`), then stays steady** until you switch to
+    that window, as on the Windows taskbar. `self.flashing` maps each window to when it last flashed. Before
+    2026-12-03 it pulsed until you switched to the window, redrawing the dock 66 times a second meanwhile (about
+    20% of a CPU core, even with the dock hidden).
 
 ## Known limitations
 
@@ -221,6 +237,11 @@ scripts read positions from `--state` instead.
 - `python -u dev\admin_app_test.py`: Task Manager minimized (`SC_MINIMIZE`), restored from the dock, and closed
   from the preview's ×.
 - `python -u dev\fade_capture.py`: grabs the screen at a few moments of the last-app switch, into `%TEMP%\glassdock-fade`.
+- `python -u dev\stuck_keys_test.py`: 14 checks. A test window records the key messages it gets; the shortcut
+  (keys held 0.3 s, then a quick press) must leave it no key pressed without its release, the dock must press
+  no keys itself, and scrolls over it must see no modifier held. The old dock failed 4 of these checks.
+- `python -u dev\flash_test.py`: flashes a test window, then checks the pulse stops within seconds, the dock
+  idles (under 3% of a core) and switching to the window clears the orange. `--state` prints `animating:` and `flashing:`.
 - `python dev\restore_test.py`: makes its own maximized test window, then minimizes and restores it through the dock. Prints PASS or FAIL.
 - `python dev\real_app_test.py "Gemini" "Claude"`: the same check on a real app that's minimized but remembers being maximized.
 - `python dev\desk_icons.py save|load <file.json>`: snapshot or restore desktop icon positions (reads Explorer's desktop list view across processes).
@@ -242,6 +263,12 @@ Gotchas:
   the dock then.
 - Let the dock settle before a drag test. A drag while it was still sliding once swapped two of the user's pins.
 - The dock re-centres by a pixel or two when the clock's text changes width, so compare positions with a tolerance.
+- Facts checked on 2026-12-03, so nobody chases them again:
+  - Windows corrects an app's `GetKeyState` once keys are released, even if the app never got the key-ups.
+  - A key-up sent while an admin window is in front still registers; keys don't get stuck system-wide that way.
+  - The switch overlay doesn't catch input: `WindowFromPoint` skips it, and scrolls during the fade reach the app.
+- Any script that injects input may then change the foreground itself, so a probe of the focus lock
+  must not click anything first.
 
 ## Change log
 
@@ -354,6 +381,18 @@ Gotchas:
   - Memory at idle: 32.4 MB private, against 31.9 MB for the version before these changes.
   - Start with Windows turned back on at the user's request. The Run entry is verified: Python 3.13's
     `pythonw.exe` running this folder's `glassdock.py`.
+  - Evening: the user reported two-finger scrolling freezing in Claude (see Status, "Open"). Found and fixed:
+    - The dock used 18–24% of a CPU core while hidden: Edge had flashed once, and the orange pulse redrew
+      the dock 66 times a second until Edge was switched to. Now it pulses for 5 s and stays steady (decision 13).
+      Measured after the fix: 0.4–1.2%.
+    - Every four-finger swipe pressed keys into apps. The shortcut switched while its keys were still down, so
+      the app you left kept Ctrl, Alt and Shift pressed without releases. The fallback that got permission
+      to switch pressed right Alt (AltGr = Ctrl+Alt on this layout) into it as well. Now the switch waits for the
+      keys to come up, and permission comes from an empty mouse event (decision 11). `dev\stuck_keys_test.py`:
+      the old dock failed 4 of 14 checks, the new one passes all 14.
+    - Ruled out by tests: the overlay catching scrolls, keys stuck system-wide (Windows corrects both cases),
+      memory pressure (4 GB free, no paging) and app hangs (none logged).
+    - Rechecked: `dev\regression_test.py` 29 of 29, `dev\admin_app_test.py` 5 of 5, `dev\flash_test.py` 5 of 5.
 
 ## Ideas and open items
 
