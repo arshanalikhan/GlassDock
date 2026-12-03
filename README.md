@@ -104,3 +104,9 @@ Each pin can be `{"name": ..., "aumid": ...}` (an app ID, as `Get-StartApps` in 
 - On a second monitor, the normal Windows taskbar stays.
 - To troubleshoot, run `python glassdock.py --state` while the dock is running, or `python glassdock.py --dump`.
   The log is in `%APPDATA%\GlassDock\glassdock.log`.
+- If an app you click doesn't come to the front, open a terminal in the GlassDock folder, start the dock this way
+  and try again. The log then records each step of the switch (lines marked `[debug]`):
+
+  ```powershell
+  $env:GLASSDOCK_DEBUG = '1'; pythonw glassdock.py
+  ```

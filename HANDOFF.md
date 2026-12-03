@@ -1,25 +1,35 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-02, 11:35 IST. Update this file with every change.
+**Last updated:** 2026-12-03, 20:05 IST. Update this file with every change.
 
-## Status: paused (2026-12-02)
+## Status: running again (2026-12-03)
 
-The user stopped GlassDock because of open bugs. It was stopped with `--restore`, so the Windows taskbar is back,
-and `start_with_windows` is off (the HKCU Run entry is removed). To resume: double-click `Start GlassDock.pyw`,
-then turn **Start with Windows** back on from the dock's menu.
+On 2026-12-02 the user paused GlassDock because of open bugs. On 2026-12-03 they asked for them to be found and
+fixed. All six are dealt with (below), along with the problems found while testing (change log, 2026-12-03).
+The dock is running. `start_with_windows` is still off; the user turns **Start with Windows** back on from the
+dock's menu if they want it.
 
-Open bugs and unverified items, to fix next:
-1. **Search side-by-side:** the dock once stayed slid left after Search closed, and I couldn't reproduce it.
-   Visibility checks and logging were added ("search open/closed" lines); check the log if it recurs.
-2. **Apps not opening (flashing orange):** fixed for Start being mistaken for Search (decision log, 2026-12-02),
-   but not yet confirmed with the user's real clicks.
-3. **Admin apps (Task Manager):** restore from the dock is verified. Minimize and close from the dock are
-   unverified, because Windows blocks test-script clicks while an admin window is in front.
-4. **System dialogs** (e.g. Shell Infrastructure Host's error box during a Claude app update) show up as their
-   own app on the dock. That's correct behaviour, but it confused the user; consider a clearer name or icon.
-5. **Last-app switch fade** has never been seen in a screenshot (too quick to capture); confirm it looks smooth.
-6. The four-finger swipe is still mapped to Ctrl+Alt+Shift+L in Windows' touchpad settings. It does nothing
-   while the dock is off.
+The open bugs from 2026-12-02, and what came of them:
+1. **Search side-by-side (the app clicked didn't open; the dock didn't come back):** pressing on the dock closes
+   Search, and the dock slid back before the button came up, so the release landed on empty space. The slide-back
+   now waits for the button. The dock staying slid left was fixed on 2026-12-02 (Search counts only while visible)
+   and didn't come back in testing.
+2. **Apps not opening (flashing orange):** root cause found. The dock never took focus, and Windows only lets the
+   app in front bring another window forward. Holding Alt usually got around that, but not over Windows' own
+   panels or admin windows, where Windows flashed the app orange instead. Clicks on app icons now make the dock
+   the active window for a moment, as the Windows taskbar does (decision 11).
+3. **Admin apps (Task Manager):** minimize, restore from the dock and close from the preview's × are verified
+   (`dev\admin_app_test.py`). Clicking the dock *while* an admin window is in front can't be script-tested
+   (Windows drops script input then); decision 11 covers that case.
+4. **System dialogs:** a window of a Windows host process (`sihost.exe`, `dllhost.exe`, `rundll32.exe`) with no
+   app ID now shows its own title (or "Windows message") and icon, as on the Windows taskbar, instead of
+   "Shell Infrastructure Host".
+5. **Last-app switch fade:** captured with `dev\fade_capture.py`. At 90 ms the old app is half faded over the new
+   one, and it's gone by 0.24 s. It looks smooth.
+6. The four-finger swipe is still mapped to Ctrl+Alt+Shift+L and works again now that the dock runs.
+
+Verified on 2026-12-03: `dev\regression_test.py` 29 of 29, `dev\admin_app_test.py` 5 of 5, and quitting brings
+back the Windows taskbar (auto-hide, as before) with the notifications panel at the right edge.
 
 ## What it is
 
@@ -39,7 +49,7 @@ Nothing is installed, and it never goes online.
 
 | File | Purpose |
 |---|---|
-| `glassdock.py` | The whole dock (about 3,600 lines) |
+| `glassdock.py` | The whole dock (about 4,800 lines) |
 | `Start GlassDock.pyw` | Double-click launcher (no console). Restarting hands over from a running copy. |
 | `Stop GlassDock.cmd` | `python glassdock.py --restore`. If Python fails, it restarts Explorer. |
 | `README.md` | User guide |
@@ -50,13 +60,15 @@ Nothing is installed, and it never goes online.
 | `%APPDATA%\GlassDock\state.txt` | Written by `--state` |
 
 Command-line options: `--quit` (stop and restore the taskbar), `--restore` (works even after a crash), `--state`
-(live internals and memory), `--dump` (detection only, without starting the dock).
+(live internals and memory), `--dump` (detection only, without starting the dock). Starting the dock with the
+environment variable `GLASSDOCK_DEBUG=1` adds `[debug]` log lines for every focus hand-off.
 
 ## Current state
 
 All of this was verified live on this machine.
 
-- Pins: File Explorer, Edge, Chrome, Claude, Gemini, WhatsApp. Anything else running (for example LinkedIn) is appended.
+- Pins: File Explorer, Edge, Chrome, Claude, Gemini. Anything else running (for example LinkedIn) is appended.
+  WhatsApp used to be pinned; it was already unpinned when work resumed on 2026-12-03.
 - Click: open, switch, minimize if already in front, or cycle through an app's windows. Middle-click opens a new window.
 - Right-click an app: its window list, New window, Pin/Unpin, Close. Drag to reorder pins; drag one up off the dock to unpin it.
 - Hover: Mac-style magnification, name labels, and live DWM window thumbnails (click to switch, × to close).
@@ -64,10 +76,12 @@ All of this was verified live on this machine.
   Settings (Win+A) and the calendar (Win+N). **^** shows the real taskbar's hidden tray icons for a moment.
 - Start (Win; right-click gives Win+X) and Search (Win+S).
 - Windows taskbar: hidden while the dock runs. If the dock dies, Explorer shows it again by itself (tested by killing the dock).
+  Quitting also puts Windows' calendar and notifications panel back at the right edge (decision 12).
 - Glass: a live system blur with Mac-like rounded corners (18 epx), an adaptive tint, gloss and a bright rim
   (decisions 9 and 10). The preview popup is glass too.
 - Full-screen apps hide the dock. Smart auto-hide is on (see decision 2).
-- Resource use: about 20–28 MB private memory, about 0.2% of one core when idle.
+- Resource use when idle: about 32 MB private memory and 67 MB working set (measured 2026-12-03; the fixes that
+  day added about 0.5 MB), and about 0.2% of one core (measured 2026-12-01).
 
 ## Code map (`glassdock.py`, top to bottom)
 
@@ -88,7 +102,8 @@ All of this was verified live on this machine.
    and locale-formatted time and date.
 8. **Windows on the taskbar:** `is_task_window()` applies the taskbar rules (visible, not a tool window, unowned,
    not cloaked). `WinInfo` works out each window's app identity in this order: window AUMID, process AUMID, exe.
-   UWP frame windows are handled through their CoreWindow child.
+   UWP frame windows are handled through their CoreWindow child. `is_host_exe()` names windows of Windows host
+   processes by their title. `integrity_rid()` / `runs_above_us()` spot admin windows.
 9. **TaskbarControl:** hides the old taskbar (ABM auto-hide plus `SW_HIDE`, kept hidden by a WinEvent hook) and
    restores it on exit. Only the main screen's taskbar is hidden.
 10. **Dock** (two windows):
@@ -96,11 +111,14 @@ All of this was verified live on this machine.
       (`body_bd`). In the fallback it's a plain window with the DWM blur and `DWMWCP_ROUND`.
     - `hwnd` is a layered window that does all drawing and input. It's taller than the body to leave room for magnified icons and labels.
     - A hidden `helper` window owns the popup menus.
-    - Timers: anim (15 ms, only while animating), tick (1 s), autohide (100 ms).
+    - Timers: anim (15 ms, only while animating), tick (1 s; also the heartbeat that `start_watchdog`'s thread
+      checks), autohide (100 ms), search (60 ms), and the one-shot refocus (`T_REFOCUS`).
+    - Focus (decision 11): `click_takes_focus`, `set_click_focus`, `on_mouse_activate`, `give_back_focus`.
     - Events come from the shell hook (window created, destroyed, activated, flashing), the appbar callback
       (full-screen notices) and the TaskbarCreated message (Explorer restarts).
 11. **Preview:** a layered popup with DWM thumbnails.
 12. **Entry points:** `main()`, plus `stop_running()`, which hands over smoothly between instances.
+    `restore_taskbar()` (for `--restore`) and quitting both call `restore_shell_panels()` (decision 12).
 
 ## Key decisions and why
 
@@ -147,6 +165,33 @@ All of this was verified live on this machine.
     just outside its window and sets the tint from their average brightness. It stays clear over dark backgrounds
     and turns smokier over bright ones (the reverse in light theme), so the white icons and text stay readable.
     With Windows transparency effects off, the tint is nearly opaque.
+11. **The dock takes focus for clicks that switch apps** (2026-12-03), as the Windows taskbar does. Windows only
+    lets the app in front (or one it allows) bring a window forward. The dock used to never take focus and held Alt
+    during the switch instead. That fails over Windows' own panels (Start, Search) and admin windows, and Windows
+    then flashes the app orange.
+    - The main window keeps `WS_EX_NOACTIVATE` except while the mouse is over an item whose click should take
+      focus (`set_click_focus`, decided by `click_takes_focus`). That's every app icon, except the app you're in
+      when it has one window that isn't minimized: the click minimizes it, and Windows then activates the next
+      window itself. Start, Search, Task view, the clock and ^ take focus only while an admin window is in front,
+      because Windows drops the keystrokes they send to it.
+    - Why toggle the style instead of answering `WM_MOUSEACTIVATE`: for a window without `WS_EX_NOACTIVATE`,
+      Windows takes focus from your window *before* it sends `WM_MOUSEACTIVATE`. Answering `MA_NOACTIVATE` then
+      leaves no window active at all.
+    - Launches: `shell_open` calls `AllowSetForegroundWindow(ASFW_ANY)`, and the dock keeps focus until the new
+      window takes it, with a 10 s fallback (`T_REFOCUS`).
+    - `give_back_focus` passes focus on whenever the dock is left holding it (after a drag, a press released
+      elsewhere, a launch that opened nothing, or a Windows panel that closed): to the window you were in
+      (`click_fg`), else the most recent window, else the desktop. `WM_ACTIVATE` without a click starts it after 60 ms.
+    - Menus: the chosen action runs while the menu still has focus, so whatever it opens comes to the front.
+    - The preview's window cards take focus the same way; its × doesn't.
+    - Alt+F4 while the dock briefly has focus is ignored (`SC_CLOSE`), so it can't quit the dock.
+    - Holding Alt stays as the fallback for switches that don't start with a click (the last-app shortcut).
+12. **Windows' calendar and notifications panel** (`Windows.UI.Core.CoreWindow` titled "Notification Center")
+    reopens at its last position and size. Once the dock had moved it, Windows' own taskbar opened it in the wrong
+    place, cut off at the top. It can only be moved or resized while closed (cloaked); resizing an open one closes
+    it. So the dock sizes and places it for the space above the dock just before sending Win+N
+    (`preplace_notifications`), and quitting, `--restore` and the crash restore put it back at the right edge above
+    the taskbar (`restore_shell_panels`). Windows places Start, Search and Quick Settings afresh each time.
 
 ## Known limitations
 
@@ -158,10 +203,24 @@ All of this was verified live on this machine.
 
 ## Testing
 
-All of these are in `dev\`. Run them from the project folder. They assume this screen's geometry: the dock body
-starts 35 px into the window, apps start 187 px into the body, 77 px per app, and the shown dock's top is y=1594.
+All of these are in `dev\`. Run them from the project folder with the dock running, and leave the mouse and
+keyboard alone while they run. The older scripts assume this screen's geometry: the dock body starts 35 px into
+the window, apps start 187 px into the body, 77 px per app, and the shown dock's top is y=1594. The 2026-12-03
+scripts read positions from `--state` instead.
 
-- `python glassdock.py --state`: live app groups, window IDs, status values and memory. Use this first.
+- `python glassdock.py --state`: live app groups, window IDs, status values and memory. Use this first. Its
+  `buttons:` line and each app's `x=` give on-screen centres for test scripts.
+- `python -u dev\regression_test.py`: 29 checks with real clicks on the dock, about 2 minutes:
+  - switching, minimizing (focus then goes to a window, not the dock) and restoring;
+  - clicking an app with Start or Search open;
+  - a small drag; launching an app that isn't running; a press released elsewhere;
+  - a preview card; quick clicks outside the Quick Settings panel;
+  - ^; the last-app shortcut; the clock's panel; the right-click menu.
+
+  It prints PASS or FAIL for each check, then puts back the pins and the window you were in.
+- `python -u dev\admin_app_test.py`: Task Manager minimized (`SC_MINIMIZE`), restored from the dock, and closed
+  from the preview's ×.
+- `python -u dev\fade_capture.py`: grabs the screen at a few moments of the last-app switch, into `%TEMP%\glassdock-fade`.
 - `python dev\restore_test.py`: makes its own maximized test window, then minimizes and restores it through the dock. Prints PASS or FAIL.
 - `python dev\real_app_test.py "Gemini" "Claude"`: the same check on a real app that's minimized but remembers being maximized.
 - `python dev\desk_icons.py save|load <file.json>`: snapshot or restore desktop icon positions (reads Explorer's desktop list view across processes).
@@ -179,6 +238,10 @@ Gotchas:
 - Only click the dock once it's fully up.
 - After a window minimizes, Windows activates the next window. Clicking that app's icon then minimizes it, which is correct.
 - Pipe-buffered Python output hides progress, so use `python -u` and `timeout`.
+- While an admin window (Task Manager) is in front, Windows drops input that scripts inject, so tests can't click
+  the dock then.
+- Let the dock settle before a drag test. A drag while it was still sliding once swapped two of the user's pins.
+- The dock re-centres by a pixel or two when the clock's text changes width, so compare positions with a tolerance.
 
 ## Change log
 
@@ -268,6 +331,27 @@ Gotchas:
       fully covered, so a thumbnail of the incoming window could be blank.
     - Verified: Claude → Gemini → Claude with the shortcut. The fade itself wasn't captured on screen (the
       screenshot tool starts too slowly).
+  - Paused by the user because of open bugs (stopped with `--restore`, Start with Windows off).
+- **2026-12-03:** Resumed to find and fix the open bugs (see Status).
+  - Focus (decision 11): the dock takes focus for app clicks, so switching works over Start, Search and admin
+    windows, and `give_back_focus` makes sure it never keeps focus. This is the root fix for the orange apps.
+  - Search: the slide-back waits for the mouse button, so a click that closes Search still opens the app.
+  - Admin apps: Task Manager minimize, restore and close verified. Start, Search, Task view, the clock and ^ take
+    focus while an admin window is in front, since Windows drops keystrokes sent to it.
+  - System dialogs from Windows host processes show their own title and icon ("Windows message" if untitled).
+  - Notifications panel (decision 12): put back at the right edge on quit and restore, since it had kept the
+    dock's position and opened cut off; sized for the space above the dock before Win+N.
+  - Quick Settings panel: polls every 30 ms and also reads "pressed since the last check", so even a quick click
+    outside closes it. The click that opened it is cleared first.
+  - A changed `last_app_hotkey` in the settings file now takes effect on reload, without a restart.
+  - Menu actions (Open, settings pages, Edit settings file…) run while the menu still has focus, so what they
+    open comes to the front. Edit settings file now goes through `shell_open`.
+  - Alt+F4 can't quit the dock while it briefly has focus. Quitting also closes the last-app switch overlay.
+  - Watchdog thread: if the 1 s tick stops for 20 s, every thread's stack goes to the log. The dock once hung
+    while starting, and it couldn't be reproduced.
+  - `GLASSDOCK_DEBUG=1` logs focus hand-offs; README troubleshooting says how. `--state` prints button positions.
+  - New tests: `dev\regression_test.py` (29 of 29 pass), `dev\admin_app_test.py` (5 of 5), `dev\fade_capture.py`.
+  - Memory at idle: 32.4 MB private, against 31.9 MB for the version before these changes.
 
 ## Ideas and open items
 

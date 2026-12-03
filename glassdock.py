@@ -18,12 +18,14 @@ the dock to change them.
 
 import ctypes
 import ctypes.wintypes as wt
+import faulthandler
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -62,6 +64,36 @@ def log(*parts):
             f.write(line + '\n')
     except Exception:
         pass
+
+
+DEBUG = os.environ.get('GLASSDOCK_DEBUG') == '1'   # set it before starting the dock for focus hand-off details
+
+
+def dbg(*parts):
+    if DEBUG:
+        log('[debug]', *parts)
+
+
+def start_watchdog(dock):
+    """If the dock's window thread stops responding for 20 s (once, it hung while starting and couldn't be
+    reproduced), write where it is stuck to the log, so the cause can be found next time."""
+    def watch():
+        last, same = None, 0
+        while not dock.quitting:
+            time.sleep(5)
+            hb = dock.heartbeat
+            same = same + 1 if hb == last else 0   # counted in checks, so time asleep (laptop lid) doesn't count
+            last = hb
+            if same == 4:
+                try:
+                    with open(LOG_PATH, 'a', encoding='utf-8') as f:
+                        f.write('%s not responding for 20 s; where each thread is:\n'
+                                % time.strftime('%Y-%m-%d %H:%M:%S'))
+                        f.flush()
+                        faulthandler.dump_traceback(file=f, all_threads=True)
+                except Exception:
+                    pass
+    threading.Thread(target=watch, name='watchdog', daemon=True).start()
 
 
 # =============================================================================
@@ -235,6 +267,7 @@ IsIconic = fn(user32, 'IsIconic', BOOL, HWND)
 IsZoomed = fn(user32, 'IsZoomed', BOOL, HWND)
 IsHungAppWindow = fn(user32, 'IsHungAppWindow', BOOL, HWND)
 GetWindowLongPtrW = fn(user32, 'GetWindowLongPtrW', ctypes.c_ssize_t, HWND, c_int)
+SetWindowLongPtrW = fn(user32, 'SetWindowLongPtrW', ctypes.c_ssize_t, HWND, c_int, ctypes.c_ssize_t)
 GetClassLongPtrW = fn(user32, 'GetClassLongPtrW', ctypes.c_size_t, HWND, c_int)
 GetWindow = fn(user32, 'GetWindow', HWND, HWND, UINT)
 GetAncestor = fn(user32, 'GetAncestor', HWND, HWND, UINT)
@@ -246,6 +279,7 @@ GetForegroundWindow = fn(user32, 'GetForegroundWindow', HWND)
 SetForegroundWindow = fn(user32, 'SetForegroundWindow', BOOL, HWND)
 SwitchToThisWindow = fn(user32, 'SwitchToThisWindow', None, HWND, BOOL)
 AllowSetForegroundWindow = fn(user32, 'AllowSetForegroundWindow', BOOL, DWORD)
+GetShellWindow = fn(user32, 'GetShellWindow', HWND)
 GetWindowPlacement = fn(user32, 'GetWindowPlacement', BOOL, HWND, POINTER(WINDOWPLACEMENT))
 AttachThreadInput = fn(user32, 'AttachThreadInput', BOOL, DWORD, DWORD, BOOL)
 FindWindowW = fn(user32, 'FindWindowW', HWND, wt.LPCWSTR, wt.LPCWSTR)
@@ -298,6 +332,12 @@ CloseHandle = fn(kernel32, 'CloseHandle', BOOL, HANDLE)
 QueryFullProcessImageNameW = fn(kernel32, 'QueryFullProcessImageNameW', BOOL, HANDLE, DWORD, wt.LPWSTR, POINTER(DWORD))
 WaitForSingleObject = fn(kernel32, 'WaitForSingleObject', DWORD, HANDLE, DWORD)
 GetCurrentThreadId = fn(kernel32, 'GetCurrentThreadId', DWORD)
+GetCurrentProcess = fn(kernel32, 'GetCurrentProcess', HANDLE)
+advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+OpenProcessToken = fn(advapi32, 'OpenProcessToken', BOOL, HANDLE, DWORD, POINTER(HANDLE))
+GetTokenInformation = fn(advapi32, 'GetTokenInformation', BOOL, HANDLE, c_int, c_void_p, DWORD, POINTER(DWORD))
+GetSidSubAuthorityCount = fn(advapi32, 'GetSidSubAuthorityCount', POINTER(ctypes.c_ubyte), c_void_p)
+GetSidSubAuthority = fn(advapi32, 'GetSidSubAuthority', POINTER(DWORD), c_void_p, DWORD)
 GetSystemPowerStatus = fn(kernel32, 'GetSystemPowerStatus', BOOL, POINTER(SYSTEM_POWER_STATUS))
 GetTimeFormatEx = fn(kernel32, 'GetTimeFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int)
 GetDateFormatEx = fn(kernel32, 'GetDateFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int,
@@ -338,6 +378,7 @@ if shcore:
 # --- constants
 WM_NULL = 0x0000
 WM_DESTROY = 0x0002
+WM_ACTIVATE = 0x0006
 WM_PAINT = 0x000F
 WM_CLOSE = 0x0010
 WM_QUERYENDSESSION = 0x0011
@@ -354,9 +395,11 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
+WM_MBUTTONDOWN = 0x0207
 WM_MBUTTONUP = 0x0208
 WM_MOUSEWHEEL = 0x020A
 WM_CAPTURECHANGED = 0x0215
+WM_POINTERACTIVATE = 0x024B
 WM_MOUSELEAVE = 0x02A3
 WM_DPICHANGED = 0x02E0
 WM_APP = 0x8000
@@ -365,7 +408,12 @@ WM_APP_RENDER = WM_APP + 2
 WM_APP_HANDOVER = WM_APP + 3
 WM_APP_STATE = WM_APP + 4
 SC_MINIMIZE = 0xF020
-MA_NOACTIVATE = 3
+SC_CLOSE = 0xF060
+SC_RESTORE = 0xF120
+MA_ACTIVATE = 1
+MA_NOACTIVATE = 3       # also PA_NOACTIVATE for WM_POINTERACTIVATE
+WA_ACTIVE = 1           # activated other than by a click (WA_CLICKACTIVE = 2)
+ASFW_ANY = 0xFFFFFFFF
 HTTRANSPARENT = -1
 
 WS_POPUP = 0x80000000
@@ -463,6 +511,7 @@ WM_APP_PANEL = 0x8000 + 5   # brightness helper has news for the quick panel
 T_SWITCH = 11
 T_SEARCH = 12
 T_ACTIVATE = 13
+T_REFOCUS = 14
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
 
@@ -544,11 +593,17 @@ def press_keys(*vks):
 
 def close_window(hwnd):
     """Close a window the way its own X button does (SC_CLOSE); some apps ignore a bare WM_CLOSE from outside."""
-    if not PostMessageW(hwnd, WM_SYSCOMMAND, 0xF060, 0):
+    if not PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0):
         PostMessageW(hwnd, WM_CLOSE, 0, 0)
 
 
+LAST_LAUNCH = [0.0]     # when shell_open last started something
+
+
 def shell_open(target, args=None):
+    # if the dock has focus (it takes it while you click an app), let whatever starts come to the front
+    AllowSetForegroundWindow(ASFW_ANY)
+    LAST_LAUNCH[0] = time.time()
     try:
         r = ShellExecuteW(None, None, target, args or None, None, SW_SHOWNORMAL)
         if (r or 0) > 32:
@@ -715,6 +770,49 @@ def window_pid(hwnd):
     pid = DWORD()
     GetWindowThreadProcessId(hwnd, byref(pid))
     return pid.value
+
+
+def integrity_rid(pid=None):
+    """A process's integrity level (0x2000 = normal, 0x3000 = admin), or None if Windows won't say."""
+    hp = OpenProcess(0x1000, False, pid) if pid else GetCurrentProcess()
+    if not hp:
+        return None
+    try:
+        ht = HANDLE()
+        if not OpenProcessToken(hp, 0x0008, byref(ht)):   # TOKEN_QUERY
+            return None
+        try:
+            buf = ctypes.create_string_buffer(128)
+            n = DWORD()
+            if not GetTokenInformation(ht, 25, buf, sizeof(buf), byref(n)):   # TokenIntegrityLevel
+                return None
+            sid = ctypes.cast(buf, POINTER(c_void_p))[0]
+            count = GetSidSubAuthorityCount(sid)[0]
+            return GetSidSubAuthority(sid, count - 1)[0]
+        finally:
+            CloseHandle(ht)
+    finally:
+        if pid:
+            CloseHandle(hp)
+
+
+_OWN_RID = []
+
+
+def set_noactivate(hwnd, on):
+    ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) if on else (ex & ~WS_EX_NOACTIVATE))
+
+
+def runs_above_us(hwnd):
+    """True for an admin window such as Task Manager: Windows drops keystrokes the dock sends while it's in front."""
+    if not _OWN_RID:
+        _OWN_RID.append(integrity_rid() or 0x2000)
+    pid = window_pid(hwnd) if hwnd else 0
+    if not pid:
+        return False
+    rid = integrity_rid(pid)
+    return rid is None or rid > _OWN_RID[0]
 
 
 # =============================================================================
@@ -1921,7 +2019,19 @@ def file_description(exe):
     return d.strip() if d else ''
 
 
+# Windows processes that only show windows for something else, such as sihost.exe ("Shell Infrastructure Host"),
+# which puts up system message boxes. Their name means nothing to people, so such a window is shown by its own title
+# and icon, the way the Windows taskbar shows it.
+HOST_EXES = {'sihost.exe', 'dllhost.exe', 'rundll32.exe'}
+
+
+def is_host_exe(exe):
+    return bool(exe) and os.path.basename(exe).lower() in HOST_EXES
+
+
 def app_name(aumid, exe, hwnd=None):
+    if is_host_exe(exe) and not aumid:
+        return (window_text(hwnd) if hwnd else '') or 'Windows message'
     if aumid:
         n = shell_display_name('shell:AppsFolder\\' + aumid)
         if n and '\\' not in n and '!' not in n:
@@ -2148,6 +2258,7 @@ class Dock:
         self.surface = None
         self.flashing = set()
         self.last_fg = None
+        self.click_fg = None      # the window you were using when a click gave the dock focus
         self.active_group = None
         self.fs_hidden = False
         self.luma = None          # brightness behind the dock (adaptive glass tint)
@@ -2165,15 +2276,17 @@ class Dock:
         self.win_x = self.win_y = self.win_w = self.win_h = 0
         self.status_sig = None
         self.quitting = False
+        self.heartbeat = time.time()   # the 1 s tick updates it; start_watchdog reports a stall
 
         self.WM_SHELLHOOK = RegisterWindowMessageW('SHELLHOOK')
         self.WM_TASKBARCREATED = RegisterWindowMessageW('TaskbarCreated')
 
-        base_ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
         self.comp = Composition()
         self.body, self.body_bd = self.make_body('GlassDock', None)
-        self.hwnd = CreateWindowExW(base_ex | WS_EX_LAYERED, CLS_MAIN, 'GlassDock', WS_POPUP,
-                                    0, 0, 1, 1, self.body, None, self.hinst, None)
+        # WS_EX_NOACTIVATE is switched off while the mouse is over an app icon (see set_click_focus)
+        self.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, CLS_MAIN,
+                                    'GlassDock', WS_POPUP, 0, 0, 1, 1, self.body, None, self.hinst, None)
+        self.click_focus = False
         self.helper = CreateWindowExW(WS_EX_TOOLWINDOW, CLS_HELPER, 'GlassDock menu', WS_POPUP,
                                       0, 0, 0, 0, None, None, self.hinst, None)
         dwm_set(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1)
@@ -2240,6 +2353,7 @@ class Dock:
         log('GlassDock started; %d apps on the dock' % len(self.group_list))
 
     def run(self):
+        start_watchdog(self)
         self.start()
         msg = wt.MSG()
         while GetMessageW(byref(msg), None, 0, 0) > 0:
@@ -2259,9 +2373,17 @@ class Dock:
                 self.taskbar.release(handover=handover)
             else:
                 save_config(self.cfg)
+            if not handover:
+                restore_shell_panels()
         finally:
-            for h in (self.panel.hwnd, self.panel.body, self.preview.hwnd, self.preview.body, self.hwnd, self.body,
-                      self.helper):
+            sw = getattr(self, 'switcher', None)
+            if sw:
+                try:
+                    sw.finish()
+                except Exception:
+                    pass
+            for h in (self.panel.hwnd, self.panel.body, self.preview.hwnd, self.preview.body, sw and sw.hwnd,
+                      self.hwnd, self.body, self.helper):
                 try:
                     DestroyWindow(h)
                 except Exception:
@@ -2273,6 +2395,7 @@ class Dock:
             if self.taskbar.active:
                 self.taskbar.release()
             self.remove_appbar()
+            restore_shell_panels()
         except Exception:
             pass
 
@@ -2526,6 +2649,7 @@ class Dock:
         self.update_active(render=False)
         if self.hover and self.hover.group and self.hover.group.key not in self.groups:
             self.hover = None
+            self.set_click_focus(False)
         if layout:
             if [g.key for g in groups] != old_keys:
                 self.relayout()
@@ -2547,6 +2671,8 @@ class Dock:
         self.active_group = a
         if changed and render:
             self.request_render()
+        if self.hover is not None and not self.pressing and self.hwnd:
+            self.set_click_focus(self.click_takes_focus(self.hover))   # it depends on which window is in front
 
     def group_icon(self, g):
         if g.icon is not None:
@@ -2562,7 +2688,7 @@ class Dock:
                 sources.append(g.pin['path'])
         if g.aumid:
             sources.append('shell:AppsFolder\\' + g.aumid)
-        if g.exe and '\\windowsapps\\' not in g.exe.lower():
+        if g.exe and '\\windowsapps\\' not in g.exe.lower() and not (is_host_exe(g.exe) and not g.pin):
             sources.append(g.exe)
         img = None
         for src in sources:
@@ -2594,6 +2720,67 @@ class Dock:
         if ok:
             g.launch_t = time.time()
             self.start_anim()
+        # the dock keeps focus until the new window takes it, as the Windows taskbar does; if nothing shows up,
+        # hand it back after a while
+        SetTimer(self.hwnd, T_REFOCUS, 10000 if ok else 100, None)
+
+    # ------------------------------------------------------------- focus
+    def click_takes_focus(self, it):
+        """Whether a click on this item makes the dock the active window for a moment. Windows only lets the
+        active app bring another window to the front, so clicks on app icons do, as on the Windows taskbar: the
+        app you click then comes forward even over admin windows (Task Manager) and Windows' own panels, where
+        the old trick of holding Alt can't help. The exception is the single window of the app you're in, which
+        the click minimizes; Windows then activates the next window by itself. Other buttons leave your window
+        active, so Start, the clock and the rest keep toggling normally. While an admin window is in front,
+        though, Windows drops the keystrokes those buttons send, so then they take focus too."""
+        if it is None:
+            return False
+        fg = GetForegroundWindow()
+        root = (GetAncestor(fg, GA_ROOTOWNER) or fg) if fg and fg not in self.own else None
+        if it.kind == 'app':
+            wins = [h for h in it.group.windows if IsWindow(h)]
+            return not (len(wins) == 1 and root in wins and not IsIconic(root))
+        return (it.kind in ('start', 'search', 'taskview', 'clock', 'tray') and root is not None
+                and class_name(root) not in SHELL_SURFACES and runs_above_us(root))
+
+    def set_click_focus(self, take):
+        """Windows decides whether a click activates a window from the window's style, before the window hears
+        of the click. Without WS_EX_NOACTIVATE every click on the dock would take focus from your window, even
+        one the dock then declines, leaving no window active. So it's off only over items that take focus."""
+        if take == self.click_focus:
+            return
+        set_noactivate(self.hwnd, not take)
+        self.click_focus = take
+
+    def on_mouse_activate(self):
+        """A click the dock takes focus for (see set_click_focus). Note which window you were in."""
+        fg = GetForegroundWindow()   # usually none by now: Windows has already taken focus off your window
+        if fg and fg not in self.own:
+            self.click_fg = GetAncestor(fg, GA_ROOTOWNER) or fg
+        elif not fg:
+            self.click_fg = self.last_fg
+        dbg('click on the dock: %s; you were in %s' % ('taking focus' if self.click_focus else 'leaving focus',
+                                                      window_text(self.click_fg)[:30] if self.click_fg else None))
+        return MA_ACTIVATE if self.click_focus else MA_NOACTIVATE
+
+    def give_back_focus(self, skip=None):
+        """If the dock still holds focus (after a drag, a cancelled click, a launch that never opened a window,
+        or a Windows panel that closed and handed focus back to the dock), pass it to the window you were using,
+        or the next one along, or else the desktop."""
+        fg = GetForegroundWindow()
+        if (fg and fg not in self.own) or self.menu_open or self.pressing or getattr(self, '_pending_activate', None):
+            return
+        task = {h for g in self.group_list for h in g.windows}
+        for h in [self.click_fg] + list(getattr(self, 'mru', [])):
+            if h and h != skip and h in task and IsWindow(h) and IsWindowVisible(h) and not IsIconic(h) \
+                    and not is_cloaked(h):
+                ok = SetForegroundWindow(h)
+                dbg('focus handed back to %x (%s): %s' % (h, window_text(h)[:30], bool(ok)))
+                return
+        desk = GetShellWindow()
+        if desk:
+            ok = SetForegroundWindow(desk)
+            dbg('focus handed back to the desktop: %s' % bool(ok))
 
     def activate(self, hwnd):
         """Bring a window to the front. A minimized window comes back the way it was: maximized if it was
@@ -2621,10 +2808,11 @@ class Dock:
             if not ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED if to_max else SW_RESTORE):
                 # some windows (e.g. Task Manager) refuse ShowWindow from other apps but accept the same
                 # restore request their own title bar sends; it restores to how it was, maximized or not
-                PostMessageW(hwnd, WM_SYSCOMMAND, 0xF120, 0)   # SC_RESTORE
+                PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0)
         if not SetForegroundWindow(hwnd) or GetForegroundWindow() != hwnd:
-            # Windows' focus-stealing lock: clicks on the dock (which never takes focus) don't count as permission.
-            # Holding Alt during the switch does; the Alt-up lands in the new window without its matching
+            # Windows' focus-stealing lock. After a click on an app icon the dock is the active window, so the
+            # switch above just works. Other routes (the last-app shortcut, menus) may lack that permission;
+            # holding Alt during the switch gives it. The Alt-up lands in the new window without its matching
             # Alt-down, so no menu opens there.
             keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0)
             SetForegroundWindow(hwnd)
@@ -2643,6 +2831,8 @@ class Dock:
             fg_now = GetForegroundWindow()
             if fg_now != hwnd and not was_minimized:   # a minimized one comes forward a moment later, by itself
                 log('activate: %x not in front; foreground is %s' % (hwnd, class_name(fg_now) if fg_now else None))
+        dbg('activate %x (%s) from %s: in front now: %s' % (hwnd, window_text(hwnd)[:30],
+                                                             class_name(fg0) if fg0 else None, GetForegroundWindow() == hwnd))
         self.last_fg = hwnd
         self.flashing.discard(hwnd)
         self.update_active()
@@ -2662,6 +2852,8 @@ class Dock:
                 self.last_fg = None
                 self.active_group = None
                 self.request_render()
+                # normally the dock didn't take focus for this click and Windows activates the next window by itself
+                self.give_back_focus(skip=fg)
             else:
                 self.activate(wins[-1])   # cycle through the app's windows
         else:
@@ -2693,8 +2885,24 @@ class Dock:
         """Open a Windows panel (Quick Settings with Win+A, calendar and notifications with Win+N) and place it
         just above the dock: centred on the clicked item, or against the right edge of the screen."""
         self.flyout = (it, cls, title, time.time(), align_right)
+        if key == 'N':
+            self.preplace_notifications()
         press_keys(VK_LWIN, ord(key))
         SetTimer(self.hwnd, T_FLYOUT, 15, None)
+
+    def preplace_notifications(self):
+        """Windows opens its calendar and notifications panel wherever it was last put, at its last size. Size and
+        place it for the space above the dock while it's still closed (resizing an open panel closes it), so it
+        opens in the right spot with nothing cut off at the top."""
+        h = FindWindowW('Windows.UI.Core.CoreWindow', 'Notification Center')
+        if not h or (IsWindowVisible(h) and not is_cloaked(h)):
+            return
+        m, s = self.mon, self.scale
+        r = window_rect(h)
+        w = r.right - r.left
+        bottom = int(m.bottom - self.margin_px - self.body_h - 12 * s)
+        if w > 0 and (r.left, r.top, r.right, r.bottom) != (m.right - w, m.top, m.right, bottom):
+            SetWindowPos(h, None, m.right - w, m.top, w, bottom - m.top, SWP_NOACTIVATE | 0x4)
 
     def on_flyout_timer(self):
         it, cls, title, t0, align_right = self.flyout
@@ -2786,20 +2994,30 @@ class Dock:
         self.menu_open = True
         self.preview.hide()
         self.hover = None
+        self.set_click_focus(False)
         self.request_render()
         prev = GetForegroundWindow()
+        if not prev or prev in self.own:
+            prev = self.click_fg or self.last_fg   # a right-click on an app icon already took focus from it
         SetForegroundWindow(self.helper)
         try:
             action = menu.run(self.helper, x, y)
         finally:
             self.menu_open = False
-        if GetForegroundWindow() in (self.helper, None) and prev and IsWindow(prev) and prev not in self.own:
-            SetForegroundWindow(prev)
+        # run the choice while the menu still has focus: that's what lets a window you picked, or an app or
+        # settings page it opens, come to the front
+        launched = LAST_LAUNCH[0]
         if action:
             try:
                 action()
             except Exception:
                 log('menu action failed', traceback.format_exc())
+        if GetForegroundWindow() in (self.helper, None) and prev and IsWindow(prev) and prev not in self.own:
+            if LAST_LAUNCH[0] != launched:
+                self.click_fg = prev   # keep focus until the new window takes it (give_back_focus after 10 s)
+                SetTimer(self.hwnd, T_REFOCUS, 10000, None)
+            else:
+                SetForegroundWindow(prev)
         self.request_render()
 
     def app_menu(self, g):
@@ -2882,7 +3100,7 @@ class Dock:
         m.add('Hide the Windows taskbar', lambda: self.toggle('hide_windows_taskbar'),
               checked=c.get('hide_windows_taskbar'))
         m.add('Start with Windows', lambda: self.toggle('start_with_windows'), checked=c.get('start_with_windows'))
-        m.add('Edit settings file\u2026', lambda: subprocess.Popen(['notepad.exe', CONFIG_PATH]))
+        m.add('Edit settings file\u2026', lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
         m.sep()
         m.add('Restart dock', self.restart)
         m.add('Quit dock (bring back the taskbar)', self.quit)
@@ -2934,6 +3152,7 @@ class Dock:
                 self.start_anim()
         self.refresh_windows(layout=False)
         self.relayout()
+        self.register_hotkey()   # last_app_hotkey may have changed in the settings file
 
     def restart(self):
         pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
@@ -3259,6 +3478,8 @@ class Dock:
         if it is self.hover:
             return
         self.hover = it
+        if not self.pressing:
+            self.set_click_focus(self.click_takes_focus(it))
         if it is not None and it.kind == 'app' and it.group.windows and self.cfg.get('previews', True) \
                 and not self.dragging and not self.menu_open:
             self.prev_candidate = it.group
@@ -3342,13 +3563,19 @@ class Dock:
             self.drag_group = None
             self.drag_remove = False
             self.relayout()
+            self.give_back_focus()
         else:
             it = self.hit(x, y)
             if it is not None and it is was_press:
                 self.preview.hide()
                 if it.kind != 'status':
                     self.panel.hide()
+                launched = LAST_LAUNCH[0]
                 self.click(it)
+                if LAST_LAUNCH[0] == launched:
+                    SetTimer(self.hwnd, T_REFOCUS, 1500, None)   # safety net: the dock never keeps focus
+            else:
+                self.give_back_focus()     # pressed, then let go somewhere else
         self.press = None
         self.on_mouse_move(x, y) if 0 <= x < self.win_w and 0 <= y < self.win_h else self.on_mouse_leave()
         self.request_render()
@@ -3382,6 +3609,7 @@ class Dock:
 
     # ------------------------------------------------------------- timers & events
     def on_tick(self):
+        self.heartbeat = time.time()
         self.tick_n += 1
         before = self.sys.snapshot()
         self.sys.poll_clock()
@@ -3525,6 +3753,8 @@ class Dock:
             if r.left != want_x:
                 SetWindowPos(fg, None, want_x, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | 0x4)
         elif self.shift_target != 0.0:
+            if self.pressing:
+                return   # a click on the dock closed Search: slide back once the button is up, so the click lands
             log('search closed: dock slides back (foreground: %s)' % (class_name(fg) if fg else None))
             self.shift_target = 0.0
             self.start_anim()
@@ -3625,6 +3855,9 @@ class Dock:
             KillTimer(self.hwnd, T_SOON)
             self.sys.poll_volume()
             self.request_render()
+        elif tid == T_REFOCUS:
+            KillTimer(self.hwnd, T_REFOCUS)
+            self.give_back_focus()
 
     def show_preview(self, it):
         cx = self.win_x + self.side_pad + it.x + it.w / 2.0
@@ -3638,9 +3871,19 @@ class Dock:
                  'scale %.2f  dock %dx%d at (%d,%d)  hidden-for-fullscreen=%s  autohide-offset=%.0f'
                  % (self.scale, self.body_w, self.body_h, self.bx, self.by, self.fs_hidden, self.hide_offset),
                  'windows taskbar: hidden=%s revealing=%s' % (self.taskbar.active, self.taskbar.revealing()),
-                 'active app: %s' % (self.active_group.name if self.active_group else '-'), 'apps:']
+                 'active app: %s' % (self.active_group.name if self.active_group else '-')]
+        # where each button's centre is on screen (for test scripts that click the dock)
+        centre, n_sep = {}, 0
+        for it in self.items:
+            if it.kind == 'sep':
+                n_sep += 1
+            key = it.group.key if it.kind == 'app' else 'sep%d' % n_sep if it.kind == 'sep' else it.kind
+            centre[key] = int(self.win_x + self.side_pad + it.x + it.w / 2.0)
+        lines.append('buttons: ' + '  '.join('%s@%d' % (k, v) for k, v in centre.items()
+                                              if not k.startswith(('pin:', 'run:'))))
+        lines.append('apps:')
         for g in self.group_list:
-            lines.append('  %-28s pinned=%-5s key=%s' % (g.name[:28], bool(g.pin), g.key))
+            lines.append('  %-28s pinned=%-5s key=%s x=%s' % (g.name[:28], bool(g.pin), g.key, centre.get(g.key, '?')))
             for h in g.windows:
                 wi = self.wininfo.get(h)
                 lines.append('      %-8x %s | aumid=%s exe=%s' % (h, window_text(h)[:50], wi.aumid if wi else '?',
@@ -3718,8 +3961,17 @@ class Dock:
                 self.press = None
                 self.relayout()
             return 0
-        if msg == WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE
+        if msg == WM_MOUSEACTIVATE or msg == WM_POINTERACTIVATE:   # (touch and pen send the second)
+            return self.on_mouse_activate()
+        if msg == WM_ACTIVATE:
+            dbg('dock %s' % {0: 'deactivated', 1: 'activated (not by a click)', 2: 'activated by a click'}.get(wp & 0xFFFF))
+            if (wp & 0xFFFF) == WA_ACTIVE and not self.pressing:
+                # focus came back to the dock without a click (a Windows panel opened from the dock closed, or
+                # Windows picked the dock after a window closed): pass it on
+                SetTimer(self.hwnd, T_REFOCUS, 60, None)
+            return None
+        if msg == WM_SYSCOMMAND and (wp & 0xFFF0) == SC_CLOSE:
+            return 0                  # Alt+F4 while the dock has focus for a moment must not quit it
         if msg == WM_TIMER:
             self.on_timer(wp)
             return 0
@@ -3791,6 +4043,7 @@ class Preview:
         self.body, self.bd = dock.make_body('GlassDock preview', dock.hwnd)
         self.hwnd = CreateWindowExW(ex | WS_EX_LAYERED, CLS_PREVIEW, 'GlassDock preview', WS_POPUP,
                                     0, 0, 1, 1, self.body, None, dock.hinst, None)
+        self.click_focus = False   # over a window card, a click takes focus for a moment, as on the dock's icons
         dwm_set(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1)
         dwm_set(self.hwnd, DWMWA_EXCLUDED_FROM_PEEK, 1)
         dwm_set(self.hwnd, DWMWA_BORDER_COLOR, 0xFFFFFFFE)
@@ -3809,6 +4062,11 @@ class Preview:
     def radius(self):
         s = self.d.scale
         return min(self.h / 2.0, 14 * s) if self.bd else DWM_CORNER_EPX * s
+
+    def set_click_focus(self, take):
+        if take != self.click_focus:
+            set_noactivate(self.hwnd, not take)
+            self.click_focus = take
 
     def contains_cursor(self):
         if not self.visible:
@@ -3890,8 +4148,12 @@ class Preview:
     def hide(self):
         self.clear_thumbs()
         if self.visible:
+            fg = GetForegroundWindow()
+            if fg == self.hwnd or (not fg and self.click_focus):
+                self.d.give_back_focus()   # a press on a card that ended elsewhere: don't leave focus here
             ShowWindow(self.hwnd, SW_HIDE)
             ShowWindow(self.body, SW_HIDE)
+            self.set_click_focus(False)
         self.visible = False
         self.group = None
         self.cards = []
@@ -3938,8 +4200,16 @@ class Preview:
         return -1, False
 
     def on_msg(self, msg, wp, lp):
-        if msg == WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE
+        if msg == WM_MOUSEACTIVATE or msg == WM_POINTERACTIVATE:
+            # a click on a card switches to that window, which needs focus first (see Dock.set_click_focus)
+            if not self.click_focus:
+                return MA_NOACTIVATE
+            fg = GetForegroundWindow()
+            if fg and fg not in self.d.own:
+                self.d.click_fg = GetAncestor(fg, GA_ROOTOWNER) or fg
+            elif not fg:
+                self.d.click_fg = self.d.last_fg
+            return MA_ACTIVATE
         if msg == WM_MOUSEMOVE:
             if not self.tracking:
                 tme = TRACKMOUSEEVENT(sizeof(TRACKMOUSEEVENT), TME_LEAVE, self.hwnd, 0)
@@ -3949,10 +4219,12 @@ class Preview:
             i, close = self.hit(lo_word_signed(lp), hi_word_signed(lp))
             if (i, close) != (self.hover, self.hover_close):
                 self.hover, self.hover_close = i, close
+                self.set_click_focus(i >= 0 and not close)   # the close button and middle-click only close
                 self.render()
             return 0
         if msg == WM_MOUSELEAVE:
             self.tracking = False
+            self.set_click_focus(False)
             self.hover, self.hover_close = -1, False
             if self.visible:
                 self.render()
@@ -3970,9 +4242,11 @@ class Preview:
                     if g:
                         self.d.prev_candidate = g
                 else:
+                    self.d.activate(h)     # first, while this preview still has the click's focus
                     self.hide()
-                    self.d.activate(h)
                 self.d.request_render()
+            elif GetForegroundWindow() == self.hwnd:
+                self.d.give_back_focus()
             return 0
         return None
 
@@ -4165,7 +4439,9 @@ class QuickPanel:
         ShowWindow(self.body, SW_SHOWNOACTIVATE)
         ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
         self.visible = True
-        SetTimer(d.hwnd, T_PANEL, 100, None)
+        GetAsyncKeyState(0x01)                # forget the click that opened the panel (see watch)
+        GetAsyncKeyState(0x02)
+        SetTimer(d.hwnd, T_PANEL, 30, None)   # often enough to catch even a quick click outside
 
     def hide(self):
         if not self.visible:
@@ -4185,7 +4461,8 @@ class QuickPanel:
         """Close on a click anywhere outside the panel and the dock's status icons."""
         if not self.visible:
             return
-        if GetAsyncKeyState(0x01) & 0x8000 or GetAsyncKeyState(0x02) & 0x8000:
+        # 0x8000: held now; 0x0001: pressed since the last check (catches a click quicker than the poll)
+        if GetAsyncKeyState(0x01) & 0x8001 or GetAsyncKeyState(0x02) & 0x8001:
             x, y = cursor_pos()
             inside = self.x <= x < self.x + self.w and self.y <= y < self.y + self.h
             d = self.d
@@ -4412,10 +4689,38 @@ def print_state():
         print(f.read())
 
 
+def restore_shell_panels():
+    """Put Windows' calendar and notifications panel back where Windows keeps it: against the right edge, just
+    above the taskbar. Windows doesn't place that panel itself when it opens; it reuses wherever the panel was last
+    moved, and the dock moves it above itself. Without this it would open too low (over the taskbar) and cut off
+    at the top. Start, Search and Quick Settings are placed afresh by Windows each time, so they need nothing."""
+    h = FindWindowW('Windows.UI.Core.CoreWindow', 'Notification Center')
+    if not h or (IsWindowVisible(h) and not is_cloaked(h)):
+        return   # missing, or open right now (moving it then would close it)
+    mon, _ = primary_monitor()
+    tb = FindWindowW('Shell_TrayWnd', None)
+    tb_h = 0
+    if tb:
+        r = window_rect(tb)
+        tb_h = max(0, min(r.bottom - r.top, (mon.bottom - mon.top) // 4))
+    r = window_rect(h)
+    w = r.right - r.left
+    if w <= 0:
+        return
+    want = (mon.right - w, mon.top, mon.right, mon.bottom - tb_h)
+    if (r.left, r.top, r.right, r.bottom) != want:
+        SetWindowPos(h, None, want[0], want[1], w, want[3] - want[1], SWP_NOACTIVATE | 0x4)   # 0x4 = SWP_NOZORDER
+        log('notifications panel moved back to', want)
+
+
 def restore_taskbar():
     """Bring the Windows taskbar back, even if the dock was force-closed."""
     for h in TaskbarControl.windows():
         ShowWindow(h, SW_SHOWNA)
+    try:
+        restore_shell_panels()
+    except Exception:
+        pass
     try:
         with open(CONFIG_PATH, encoding='utf-8') as f:
             cfg = json.load(f)
