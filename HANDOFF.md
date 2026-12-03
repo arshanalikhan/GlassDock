@@ -1,13 +1,13 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-03, 20:05 IST. Update this file with every change.
+**Last updated:** 2026-12-03, 20:15 IST. Update this file with every change.
 
 ## Status: running again (2026-12-03)
 
 On 2026-12-02 the user paused GlassDock because of open bugs. On 2026-12-03 they asked for them to be found and
 fixed. All six are dealt with (below), along with the problems found while testing (change log, 2026-12-03).
-The dock is running. `start_with_windows` is still off; the user turns **Start with Windows** back on from the
-dock's menu if they want it.
+The dock is running, and **Start with Windows** is back on at the user's request (the HKCU Run entry is
+restored; see "Starts at sign-in").
 
 The open bugs from 2026-12-02, and what came of them:
 1. **Search side-by-side (the app clicked didn't open; the dock didn't come back):** pressing on the dock closes
@@ -352,6 +352,8 @@ Gotchas:
   - `GLASSDOCK_DEBUG=1` logs focus hand-offs; README troubleshooting says how. `--state` prints button positions.
   - New tests: `dev\regression_test.py` (29 of 29 pass), `dev\admin_app_test.py` (5 of 5), `dev\fade_capture.py`.
   - Memory at idle: 32.4 MB private, against 31.9 MB for the version before these changes.
+  - Start with Windows turned back on at the user's request. The Run entry is verified: Python 3.13's
+    `pythonw.exe` running this folder's `glassdock.py`.
 
 ## Ideas and open items
 
