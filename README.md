@@ -55,8 +55,8 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 - **Internet speed**: live download (↓) and upload (↑) speed, updated every second next to the Wi-Fi icon: KB/s,
   then MB/s from 1024 KB/s. Windows only has an on-demand speed test, not a live readout. To show Mbps instead,
   or to hide it, right-click it (or use **Buttons** in the dock's menu).
-- **Data used**: hover over the status icons to see how much data this PC has used today and in all (every network
-  added up).
+- **Data used**: hover over the status icons to see how much data this PC has used today and since the first day on record (every network added up). Windows deletes its records after 59 days,
+  so that starts about two months back, not at the PC's first day; from then on the dock keeps its own running total.
 - **Data used per network**: the dock adds up what you download and upload on each Wi-Fi network (by name) and on
   Ethernet, per day. Right-click the status icons → **Data used per network** shows today, this month and all time
   for every network, including ones you're not connected to (Windows' own page only shows the current one). Each time
