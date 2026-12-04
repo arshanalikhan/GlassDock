@@ -1359,7 +1359,7 @@ DEFAULTS = {
     'show_battery_percent': True,
     'show_date': True,
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
-    'speed_bits': True,       # Mbps (like internet plans); false shows KB/s / MB/s
+    'speed_bits': False,      # false: KB/s, then MB/s from 1024 KB/s; true: Mbps
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
     'start_with_windows': False,
@@ -2025,7 +2025,7 @@ def format_speed(bytes_per_s, bits=False):
     else:
         v, units, base = bytes_per_s / 1024.0, ('KB/s', 'MB/s', 'GB/s'), 1024.0
     i = 0
-    while v >= 999.5 and i < len(units) - 1:
+    while v >= (base - 0.5) and i < len(units) - 1:   # 1024 KB/s -> 1 MB/s, 1024 MB/s -> 1 GB/s
         v /= base
         i += 1
     if v < 0.05:
@@ -2533,7 +2533,7 @@ class Dock:
         change width as the numbers change."""
         s = self.scale
         f = font('ui', 11 * s)
-        samples =('888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('888 KB/s', '888 MB/s')
+        samples =('888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('1023 KB/s', '1023 MB/s')
         return measure('↓', f)[0] + 3 * s + max(measure(x, f)[0] for x in samples) + 2 * s
 
     def status_parts(self):

@@ -217,8 +217,8 @@ All of this was verified live on this machine.
     - Each interface is compared with its own last reading, so an adapter that connects or resets doesn't show its
       whole history as one burst. Any error is logged once and the readout goes blank. The tick also keeps the
       Windows taskbar hidden, so this code must never raise.
-    - `format_speed`: never more than three digits. Default (`speed_bits: true`, the user's choice) is always
-      Mbps ('0 Mbps', '9.6 Mbps', '120 Mbps', then Gbps); `false` gives 1024-based KB/s / MB/s.
+    - `format_speed`: never more than three digits. Default (`speed_bits: false`, the user's choice) is KB/s,
+      switching to MB/s at 1024 KB/s and GB/s at 1024 MB/s (so up to '1023 KB/s'); `true` gives Mbps.
     - Windows 11 (2026 updates) only has an on-demand speed test (right-click the network icon, a Bing/Ookla
       page), not a live readout.
     - Drawing: the status item's first part, at a fixed width (`speed_w`: an arrow plus the widest value), so

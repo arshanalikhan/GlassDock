@@ -52,8 +52,8 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   - Right-click: a list of its windows, **New window**, **Pin/Unpin**, **Close**.
   - Drag a pinned icon sideways to reorder it. Drag it up off the dock to remove it.
 - **^** shows the hidden tray icons (OneDrive, PenScreen and so on).
-- **Internet speed**: live download (↓) and upload (↑) speed in Mbps, the unit internet plans use, updated every
-  second next to the Wi-Fi icon. Windows only has an on-demand speed test, not a live readout. To show MB/s instead,
+- **Internet speed**: live download (↓) and upload (↑) speed, updated every second next to the Wi-Fi icon: KB/s,
+  then MB/s from 1024 KB/s. Windows only has an on-demand speed test, not a live readout. To show Mbps instead,
   or to hide it, right-click it (or use **Buttons** in the dock's menu).
 - **Wi-Fi, volume and battery**: click for the glass Quick Settings panel:
   - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which opens Windows' full panel;
