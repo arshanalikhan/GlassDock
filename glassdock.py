@@ -2131,6 +2131,16 @@ class DataUsage:
             self.save()
         log('data usage: merged %d days from Windows for %d networks' % (n, len(win)))
 
+    def since(self):
+        """'6 Oct': the first day on record. Windows keeps only 59 days, so totals start there, not at the PC's
+        first day; from then on the dock's own count keeps them growing."""
+        with self.lock:
+            days = [d for v in self.data.values() for d in v]
+        if not days:
+            return ''
+        t = time.strptime(min(days), '%Y-%m-%d')
+        return '%d %s' % (t.tm_mday, time.strftime('%b', t))
+
     def summary(self):
         """[(network, today, this month, all time)] in bytes (down + up), most used this month first."""
         today, month = time.strftime('%Y-%m-%d'), time.strftime('%Y-%m')
@@ -3322,12 +3332,16 @@ class Dock:
         if not rows:
             du.add('Nothing counted yet', None, enabled=False)
         else:
-            du.add('All networks:  today %s  ·  this month %s  ·  all %s'
-                   % tuple(format_bytes(sum(r[i] for r in rows)) for i in (1, 2, 3)), lambda: None)
+            since = self.usage.since()
+            du.add('All networks:  today %s  ·  this month %s  ·  since %s: %s'
+                   % (format_bytes(sum(r[1] for r in rows)), format_bytes(sum(r[2] for r in rows)), since,
+                      format_bytes(sum(r[3] for r in rows))), lambda: None)
+            du.add('(Windows keeps only the last 59 days; older use isn’t recorded anywhere)', None,
+                   enabled=False)
             du.sep()
         for net, today, month, total in rows:
-            du.add('%s:  today %s  ·  this month %s  ·  all %s'
-                   % (net, format_bytes(today), format_bytes(month), format_bytes(total)), lambda: None)
+            du.add('%s:  today %s  ·  this month %s  ·  since %s: %s'
+                   % (net, format_bytes(today), format_bytes(month), since, format_bytes(total)), lambda: None)
         m.sep()
         c = self.cfg
         m.add('Show internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
@@ -3712,7 +3726,8 @@ class Dock:
                 parts.append('Battery %d%%%s' % (pct, ' (charging)' if charging else ''))
             rows = self.usage.summary()
             if rows:
-                parts.insert(1, 'Data used today %s, all time %s' % (format_bytes(sum(r[1] for r in rows)),
+                parts.insert(1, 'Data used today %s, since %s: %s' % (format_bytes(sum(r[1] for r in rows)),
+                                                                     self.usage.since(),
                                                                      format_bytes(sum(r[3] for r in rows))))
             return '  \u00b7  '.join(parts)
         return ''
