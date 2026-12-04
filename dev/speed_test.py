@@ -63,8 +63,9 @@ def main():
         rt.check('turned off in the settings: the readout goes and the dock narrows', off and not (s_off and s_off[2]),
                  'width %d -> %d, shown %r' % (w0, w_off, s_off[2] if s_off else None))
         set_option('show_speed', True)
-        on = rt.wait_for(lambda: dock()[1] == w0, 4, 0.3)
-        rt.check('turned back on: same width as before', on, 'width %d' % dock()[1])
+        # (a few px of slack: the clock's text width changes when the minute ticks over)
+        on = rt.wait_for(lambda: abs(dock()[1] - w0) <= 8, 4, 0.3)
+        rt.check('turned back on: same width as before', on, 'width %d -> %d' % (w0, dock()[1]))
     finally:
         set_option('show_speed', original)
         u.SetCursorPos(1440, 700)

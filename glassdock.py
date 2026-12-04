@@ -1359,7 +1359,7 @@ DEFAULTS = {
     'show_battery_percent': True,
     'show_date': True,
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
-    'speed_bits': False,      # show it in Kbps / Mbps instead of KB/s / MB/s
+    'speed_bits': True,       # Mbps (like internet plans); false shows KB/s / MB/s
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
     'start_with_windows': False,
@@ -2020,8 +2020,8 @@ def wifi_glyph(signal):
 def format_speed(bytes_per_s, bits=False):
     """'0 KB/s', '4.2 KB/s', '56 KB/s', '1.2 MB/s', '24 MB/s' (or Kbps / Mbps with bits). It never shows more than
     three digits, so the text keeps about the same width as the numbers change."""
-    if bits:
-        v, units, base = bytes_per_s * 8 / 1000.0, ('Kbps', 'Mbps', 'Gbps'), 1000.0
+    if bits:   # always Mbps, as internet plans and speed tests quote it (Gbps from 1000)
+        v, units, base = bytes_per_s * 8 / 1e6, ('Mbps', 'Gbps'), 1000.0
     else:
         v, units, base = bytes_per_s / 1024.0, ('KB/s', 'MB/s', 'GB/s'), 1024.0
     i = 0
@@ -2533,7 +2533,7 @@ class Dock:
         change width as the numbers change."""
         s = self.scale
         f = font('ui', 11 * s)
-        samples =('888 Kbps', '888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('888 KB/s', '888 MB/s')
+        samples =('888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('888 KB/s', '888 MB/s')
         return measure('↓', f)[0] + 3 * s + max(measure(x, f)[0] for x in samples) + 2 * s
 
     def status_parts(self):

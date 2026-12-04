@@ -217,8 +217,10 @@ All of this was verified live on this machine.
     - Each interface is compared with its own last reading, so an adapter that connects or resets doesn't show its
       whole history as one burst. Any error is logged once and the readout goes blank. The tick also keeps the
       Windows taskbar hidden, so this code must never raise.
-    - `format_speed`: never more than three digits ('4.2 KB/s', '56 KB/s', '1.2 MB/s'); 1024-based for bytes,
-      1000-based for bits (`speed_bits`).
+    - `format_speed`: never more than three digits. Default (`speed_bits: true`, the user's choice) is always
+      Mbps ('0 Mbps', '9.6 Mbps', '120 Mbps', then Gbps); `false` gives 1024-based KB/s / MB/s.
+    - Windows 11 (2026 updates) only has an on-demand speed test (right-click the network icon, a Bing/Ookla
+      page), not a live readout.
     - Drawing: the status item's first part, at a fixed width (`speed_w`: an arrow plus the widest value), so
       the dock never changes width with the numbers. ↓ download on top, ↑ upload below, values right-aligned.
     - The dock redraws only when the shown text changes, and not at all while it's hidden (`hidden()` in
