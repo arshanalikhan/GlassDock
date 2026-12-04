@@ -219,6 +219,12 @@ All of this was verified live on this machine.
       Windows taskbar hidden, so this code must never raise.
     - `format_speed`: never more than three digits. Default (`speed_bits: false`, the user's choice) is KB/s,
       switching to MB/s at 1024 KB/s and GB/s at 1024 MB/s (so up to '1023 KB/s'); `true` gives Mbps.
+    - Data used per network (2026-12-04, user request): each tick's byte deltas (`SysInfo.delta`) go to
+      `DataUsage` under the network's name, per day, in `%APPDATA%\GlassDock\usage.json` (saved every 60 s and on
+      quit). The name comes from the Network List Manager (`_network_name`, INetwork::GetName), because Windows
+      withholds the SSID from wlanapi without Location permission (signal shows None for the same reason).
+      Shown in the status icons' right-click menu, **Data used per network**. Counting runs even when the speed
+      readout is hidden.
     - Windows 11 (2026 updates) only has an on-demand speed test (right-click the network icon, a Bing/Ookla
       page), not a live readout.
     - Drawing: the status item's first part, at a fixed width (`speed_w`: an arrow plus the widest value), so

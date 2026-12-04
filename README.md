@@ -55,6 +55,10 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 - **Internet speed**: live download (↓) and upload (↑) speed, updated every second next to the Wi-Fi icon: KB/s,
   then MB/s from 1024 KB/s. Windows only has an on-demand speed test, not a live readout. To show Mbps instead,
   or to hide it, right-click it (or use **Buttons** in the dock's menu).
+- **Data used per network**: the dock adds up what you download and upload on each Wi-Fi network (by name) and on
+  Ethernet, per day. Right-click the status icons → **Data used per network** shows today, this month and all time
+  for every network, including ones you're not connected to (Windows' own page only shows the current one). It's
+  kept only on this PC, in `%APPDATA%\GlassDock\usage.json`, and counts from when this feature was added.
 - **Wi-Fi, volume and battery**: click for the glass Quick Settings panel:
   - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which opens Windows' full panel;
   - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);

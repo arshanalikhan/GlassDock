@@ -1839,7 +1839,8 @@ class SysInfo:
         real adapters count: hardware interfaces that are up and aren't filter layers (QoS, firewall and Wi-Fi
         filters repeat the same bytes on the same adapter). Each interface is compared with its own last reading,
         so an adapter that connects or resets doesn't show its whole history as one burst."""
-        if not self.speed_on or not iphlpapi:
+        self.delta = (0, 0)
+        if not iphlpapi:
             return
         now, cur = time.perf_counter(), {}
         try:
@@ -1866,9 +1867,13 @@ class SysInfo:
                 if luid in prev:
                     down += max(0, i - prev[luid][0])
                     up += max(0, o - prev[luid][1])
+            self.delta = (down, up)       # bytes since the last tick (for the per-network data totals)
             down, up = down / dt, up / dt
         self.down, self.up = float(down), float(up)
-        self.down_s, self.up_s = format_speed(self.down, self.bits), format_speed(self.up, self.bits)
+        if self.speed_on:
+            self.down_s, self.up_s = format_speed(self.down, self.bits), format_speed(self.up, self.bits)
+        else:
+            self.down_s = self.up_s = ''
 
     def poll_all(self):
         self.poll_clock()
@@ -1944,6 +1949,30 @@ class SysInfo:
         charging = st.ACLineStatus == 1
         self.battery = (int(pct), charging, st.SystemStatusFlag == 1)
 
+    def _network_name(self):
+        """Name of the connected network as Windows lists it (e.g. a Wi-Fi's name), from the Network List Manager.
+        Unlike the SSID from wlanapi, this needs no location permission."""
+        if not self.nlm:
+            return ''
+        enum, net = c_void_p(), c_void_p()
+        try:
+            if vtcall(self.nlm, 7, (c_int, POINTER(c_void_p)), 1, byref(enum)) != 0 or not enum:  # GetNetworks(CONNECTED)
+                return ''
+            fetched = c_ulong()
+            if vtcall(enum, 8, (c_ulong, POINTER(c_void_p), POINTER(c_ulong)), 1, byref(net), byref(fetched)) == 0 \
+                    and fetched.value and net:                                               # IEnumNetworks::Next
+                b = c_void_p()
+                if vtcall(net, 7, (POINTER(c_void_p),), byref(b)) == 0 and b:              # INetwork::GetName
+                    name = ctypes.wstring_at(b.value)
+                    ctypes.windll.oleaut32.SysFreeString(b)
+                    return name
+        except OSError:
+            pass
+        finally:
+            com_release(net)
+            com_release(enum)
+        return ''
+
     def poll_network(self):
         internet = False
         if self.nlm:
@@ -1959,6 +1988,7 @@ class SysInfo:
         else:
             connected = True
         self.internet = internet
+        self.net_name = self._network_name()
         wifi = self._wifi()
         if wifi is not None:
             self.net = 'wifi'
@@ -2015,6 +2045,60 @@ def wifi_glyph(signal):
     if signal is None or signal >= 75:
         return '\uE701'
     return '\uE874' if signal >= 50 else ('\uE873' if signal >= 25 else '\uE872')
+
+
+def format_bytes(n):
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if n < 1024 or unit == 'GB':
+            return ('%.0f %s' if unit == 'B' or n >= 100 else '%.1f %s') % (n, unit)
+        n /= 1024.0
+
+
+USAGE_PATH = os.path.join(APP_DIR, 'usage.json')
+
+
+class DataUsage:
+    """Data used on each network (Wi-Fi by name, or Ethernet), per day, kept in usage.json on this PC, so every
+    network's totals stay visible after you disconnect (Windows only shows the network you're on)."""
+
+    def __init__(self):
+        try:
+            with open(USAGE_PATH, encoding='utf-8') as f:
+                self.data = json.load(f)
+        except Exception:
+            self.data = {}
+        self.dirty, self.saved_t = False, time.time()
+
+    def add(self, network, down, up):
+        if not network or not (down or up):
+            return
+        day = self.data.setdefault(network, {}).setdefault(time.strftime('%Y-%m-%d'), [0, 0])
+        day[0] += int(down)
+        day[1] += int(up)
+        self.dirty = True
+        if time.time() - self.saved_t > 60:
+            self.save()
+
+    def save(self):
+        if not self.dirty:
+            return
+        try:
+            tmp = USAGE_PATH + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f)
+            os.replace(tmp, USAGE_PATH)
+            self.dirty, self.saved_t = False, time.time()
+        except Exception as e:
+            log('could not save data usage:', e)
+
+    def summary(self):
+        """[(network, today, this month, all time)] in bytes (down + up), most used this month first."""
+        today, month = time.strftime('%Y-%m-%d'), time.strftime('%Y-%m')
+        rows = []
+        for net, days in self.data.items():
+            tot = lambda keep: sum(d + u for k, (d, u) in days.items() if keep(k))
+            rows.append((net, tot(lambda k: k == today), tot(lambda k: k.startswith(month)), tot(lambda k: True)))
+        return sorted(rows, key=lambda r: (-r[2], -r[3]))
 
 
 def format_speed(bytes_per_s, bits=False):
@@ -2346,6 +2430,7 @@ class Dock:
         self.preview = None
         self.theme = Theme(cfg)
         self.sys = SysInfo()
+        self.usage = DataUsage()
         self.taskbar = TaskbarControl(cfg)
         self.groups, self.group_list, self.run_order = {}, [], []
         self.wininfo = {}
@@ -2472,6 +2557,7 @@ class Dock:
             return
         self.quitting = True
         try:
+            self.usage.save()
             self.preview.hide()
             self.panel.hide()
             DeregisterShellHookWindow(self.hwnd)
@@ -3177,16 +3263,24 @@ class Dock:
 
     def status_menu(self):
         m = Menu()
-        m.add('Network & internet settings', lambda: shell_open('ms-settings:network'))
+        m.add('Network && internet settings', lambda: shell_open('ms-settings:network'))
         m.add('Wi-Fi networks', lambda: shell_open('ms-availablenetworks:'))
-        m.add('Bluetooth & devices', lambda: shell_open('ms-settings:bluetooth'))
+        m.add('Bluetooth && devices', lambda: shell_open('ms-settings:bluetooth'))
         m.sep()
         m.add('Sound settings', lambda: shell_open('ms-settings:sound'))
         m.add('Volume mixer', lambda: shell_open('ms-settings:apps-volume'))
         m.add('Mute / unmute', lambda: press_keys(VK_VOLUME_MUTE))
         m.sep()
-        m.add('Power & battery', lambda: shell_open('ms-settings:batterysaver'))
+        m.add('Power && battery', lambda: shell_open('ms-settings:batterysaver'))
         m.add('Quick settings', lambda: press_keys(VK_LWIN, ord('A')))
+        m.sep()
+        du = m.sub('Data used per network')
+        rows = self.usage.summary()
+        if not rows:
+            du.add('Nothing counted yet', None, enabled=False)
+        for net, today, month, total in rows:
+            du.add('%s  —  today %s  ·  this month %s  ·  all %s'
+                   % (net, format_bytes(today), format_bytes(month), format_bytes(total)), lambda: None)
         m.sep()
         c = self.cfg
         m.add('Show internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
@@ -3769,6 +3863,10 @@ class Dock:
         self.sys.poll_clock()
         self.sys.poll_volume()
         self.sys.poll_speed()
+        si = self.sys
+        net = (si.ssid or getattr(si, 'net_name', '') or 'Wi-Fi') if si.net == 'wifi' else \
+            ((getattr(si, 'net_name', '') or 'Ethernet') if si.net == 'ethernet' else '')
+        self.usage.add(net, *getattr(si, 'delta', (0, 0)))
         if self.tick_n % 4 == 1:
             self.sys.poll_network()
         if self.tick_n % 10 == 1:
