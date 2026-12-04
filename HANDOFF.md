@@ -225,6 +225,11 @@ All of this was verified live on this machine.
       withholds the SSID from wlanapi without Location permission (signal shows None for the same reason).
       Shown in the status icons' right-click menu, **Data used per network**. Counting runs even when the speed
       readout is hidden.
+    - History import: at start-up a background thread runs `dev\import_usage.ps1` (Windows PowerShell 5.1,
+      WinRT `ConnectionProfile.GetNetworkUsageAsync` per day for every profile from `GetConnectionProfiles`) and
+      merges it, each day keeping the larger count; `DataUsage.lock` guards the data. Windows refuses ranges of
+      60 days or more, so it asks for 59. The network is named by INetwork::GetDescription ("IITR_WIFI"), which
+      matches Windows' profile names; GetName can add a number ("IITR_WIFI 2"). First run: 107 days, 6 networks.
     - Windows 11 (2026 updates) only has an on-demand speed test (right-click the network icon, a Bing/Ookla
       page), not a live readout.
     - Drawing: the status item's first part, at a fixed width (`speed_w`: an arrow plus the widest value), so

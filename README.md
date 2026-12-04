@@ -57,8 +57,10 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   or to hide it, right-click it (or use **Buttons** in the dock's menu).
 - **Data used per network**: the dock adds up what you download and upload on each Wi-Fi network (by name) and on
   Ethernet, per day. Right-click the status icons → **Data used per network** shows today, this month and all time
-  for every network, including ones you're not connected to (Windows' own page only shows the current one). It's
-  kept only on this PC, in `%APPDATA%\GlassDock\usage.json`, and counts from when this feature was added.
+  for every network, including ones you're not connected to (Windows' own page only shows the current one). Each time
+  the dock starts, it also pulls in Windows' own record (the last 59 days, for every network Windows remembers), so
+  older usage shows up too and nothing is lost while the dock isn't running. It's kept only on this PC, in
+  `%APPDATA%\GlassDock\usage.json`, and keeps growing beyond Windows' 59 days.
 - **Wi-Fi, volume and battery**: click for the glass Quick Settings panel:
   - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which opens Windows' full panel;
   - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);

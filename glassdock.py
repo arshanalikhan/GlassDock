@@ -1961,11 +1961,15 @@ class SysInfo:
             fetched = c_ulong()
             if vtcall(enum, 8, (c_ulong, POINTER(c_void_p), POINTER(c_ulong)), 1, byref(net), byref(fetched)) == 0 \
                     and fetched.value and net:                                               # IEnumNetworks::Next
-                b = c_void_p()
-                if vtcall(net, 7, (POINTER(c_void_p),), byref(b)) == 0 and b:              # INetwork::GetName
-                    name = ctypes.wstring_at(b.value)
-                    ctypes.windll.oleaut32.SysFreeString(b)
-                    return name
+                # the description is the Wi-Fi's own name ("IITR_WIFI"), as Windows' usage history files it; the
+                # name can carry a number Windows added ("IITR_WIFI 2")
+                for slot in (9, 7):                                                  # GetDescription, GetName
+                    b = c_void_p()
+                    if vtcall(net, slot, (POINTER(c_void_p),), byref(b)) == 0 and b:
+                        name = ctypes.wstring_at(b.value)
+                        ctypes.windll.oleaut32.SysFreeString(b)
+                        if name:
+                            return name
         except OSError:
             pass
         finally:
@@ -2068,10 +2072,15 @@ class DataUsage:
         except Exception:
             self.data = {}
         self.dirty, self.saved_t = False, time.time()
+        self.lock = threading.Lock()   # the import runs on its own thread
 
     def add(self, network, down, up):
         if not network or not (down or up):
             return
+        with self.lock:
+            self._add(network, down, up)
+
+    def _add(self, network, down, up):
         day = self.data.setdefault(network, {}).setdefault(time.strftime('%Y-%m-%d'), [0, 0])
         day[0] += int(down)
         day[1] += int(up)
@@ -2084,18 +2093,51 @@ class DataUsage:
             return
         try:
             tmp = USAGE_PATH + '.tmp'
+            with self.lock:
+                text = json.dumps(self.data)
             with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.data, f)
+                f.write(text)
             os.replace(tmp, USAGE_PATH)
             self.dirty, self.saved_t = False, time.time()
         except Exception as e:
             log('could not save data usage:', e)
 
+    def import_windows(self):
+        """Merge in Windows' own per-network history (the last 59 days, every network it remembers), read by
+        dev\\import_usage.ps1 through Windows' connectivity API. Each day keeps the larger of the two counts.
+        Runs on a background thread at start-up (it takes a few seconds)."""
+        script = os.path.join(os.path.dirname(SCRIPT), 'dev', 'import_usage.ps1')
+        if not os.path.exists(script):
+            return
+        try:
+            out = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+                                 capture_output=True, text=True, timeout=120,
+                                 creationflags=0x08000000).stdout   # CREATE_NO_WINDOW
+            win = json.loads(out.strip() or '{}')
+        except Exception as e:
+            log('data usage import failed:', e)
+            return
+        n = 0
+        with self.lock:
+            for net, days in win.items():
+                mine = self.data.setdefault(net, {})
+                for day, (d, u) in days.items():
+                    old = mine.get(day, [0, 0])
+                    if d + u > old[0] + old[1]:
+                        mine[day] = [int(d), int(u)]
+                        n += 1
+        if n:
+            self.dirty = True
+            self.save()
+        log('data usage: merged %d days from Windows for %d networks' % (n, len(win)))
+
     def summary(self):
         """[(network, today, this month, all time)] in bytes (down + up), most used this month first."""
         today, month = time.strftime('%Y-%m-%d'), time.strftime('%Y-%m')
         rows = []
-        for net, days in self.data.items():
+        with self.lock:
+            data = {k: dict(v) for k, v in self.data.items()}
+        for net, days in data.items():
             tot = lambda keep: sum(d + u for k, (d, u) in days.items() if keep(k))
             rows.append((net, tot(lambda k: k == today), tot(lambda k: k.startswith(month)), tot(lambda k: True)))
         return sorted(rows, key=lambda r: (-r[2], -r[3]))
@@ -2431,6 +2473,7 @@ class Dock:
         self.theme = Theme(cfg)
         self.sys = SysInfo()
         self.usage = DataUsage()
+        threading.Thread(target=self.usage.import_windows, name='usage-import', daemon=True).start()
         self.taskbar = TaskbarControl(cfg)
         self.groups, self.group_list, self.run_order = {}, [], []
         self.wininfo = {}
