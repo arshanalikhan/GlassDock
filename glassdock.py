@@ -3321,6 +3321,10 @@ class Dock:
         rows = self.usage.summary()
         if not rows:
             du.add('Nothing counted yet', None, enabled=False)
+        else:
+            du.add('All networks  —  today %s  ·  this month %s  ·  all %s'
+                   % tuple(format_bytes(sum(r[i] for r in rows)) for i in (1, 2, 3)), lambda: None)
+            du.sep()
         for net, today, month, total in rows:
             du.add('%s  —  today %s  ·  this month %s  ·  all %s'
                    % (net, format_bytes(today), format_bytes(month), format_bytes(total)), lambda: None)
