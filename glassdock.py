@@ -3710,6 +3710,10 @@ class Dock:
             if si.battery:
                 pct, charging, _ = si.battery
                 parts.append('Battery %d%%%s' % (pct, ' (charging)' if charging else ''))
+            rows = self.usage.summary()
+            if rows:
+                parts.insert(1, 'Data used today %s, all time %s' % (format_bytes(sum(r[1] for r in rows)),
+                                                                     format_bytes(sum(r[3] for r in rows))))
             return '  \u00b7  '.join(parts)
         return ''
 
@@ -3717,8 +3721,8 @@ class Dock:
         text = self.tooltip(it)
         if not text:
             return
-        if len(text) > 70:
-            text = text[:69] + '\u2026'
+        if len(text) > 110:
+            text = text[:109] + '\u2026'
         s, t = self.scale, self.theme
         f = font('ui', 12.5 * s)
         tw, _ = measure(text, f)
