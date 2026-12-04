@@ -2072,7 +2072,7 @@ class DataUsage:
         except Exception:
             self.data = {}
         self.dirty, self.saved_t = False, time.time()
-        self.lock = threading.Lock()   # the import runs on its own thread
+        self.lock = threading.RLock()   # the import runs on its own thread; add() saves while holding it
 
     def add(self, network, down, up):
         if not network or not (down or up):
