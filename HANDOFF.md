@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-03, 20:45 IST. Update this file with every change.
+**Last updated:** 2026-12-04, 11:30 IST. Update this file with every change.
 
 ## Status: running again (2026-12-03)
 
@@ -56,7 +56,7 @@ Nothing is installed, and it never goes online.
 
 | File | Purpose |
 |---|---|
-| `glassdock.py` | The whole dock (about 4,800 lines) |
+| `glassdock.py` | The whole dock (about 5,000 lines) |
 | `Start GlassDock.pyw` | Double-click launcher (no console). Restarting hands over from a running copy. |
 | `Stop GlassDock.cmd` | `python glassdock.py --restore`. If Python fails, it restarts Explorer. |
 | `README.md` | User guide |
@@ -79,8 +79,9 @@ All of this was verified live on this machine.
 - Click: open, switch, minimize if already in front, or cycle through an app's windows. Middle-click opens a new window.
 - Right-click an app: its window list, New window, Pin/Unpin, Close. Drag to reorder pins; drag one up off the dock to unpin it.
 - Hover: Mac-style magnification, name labels, and live DWM window thumbnails (click to switch, × to close).
-- Status area: Wi-Fi bars and SSID, volume (scroll to change it), battery %, clock and date. These open Quick
-  Settings (Win+A) and the calendar (Win+N). **^** shows the real taskbar's hidden tray icons for a moment.
+- Status area: internet speed (↓ download over ↑ upload, every second), Wi-Fi bars and SSID, volume (scroll to
+  change it), battery %, clock and date. These open Quick Settings (Win+A) and the calendar (Win+N). **^** shows the
+  real taskbar's hidden tray icons for a moment.
 - Start (Win; right-click gives Win+X) and Search (Win+S).
 - Windows taskbar: hidden while the dock runs. If the dock dies, Explorer shows it again by itself (tested by killing the dock).
   Quitting also puts Windows' calendar and notifications panel back at the right edge (decision 12).
@@ -106,7 +107,7 @@ All of this was verified live on this machine.
    `CompositionGeometricClip` of a rounded rectangle). `Dock.make_body()` builds a live-glass layer, or falls back
    to the standard blur.
 7. **SysInfo:** wlanapi for SSID and signal, NLM for internet, Core Audio for volume, GetSystemPowerStatus for battery,
-   and locale-formatted time and date.
+   locale-formatted time and date, and `poll_speed` (decision 14) for the internet speed.
 8. **Windows on the taskbar:** `is_task_window()` applies the taskbar rules (visible, not a tool window, unowned,
    not cloaked). `WinInfo` works out each window's app identity in this order: window AUMID, process AUMID, exe.
    UWP frame windows are handled through their CoreWindow child. `is_host_exe()` names windows of Windows host
@@ -208,6 +209,22 @@ All of this was verified live on this machine.
     that window, as on the Windows taskbar. `self.flashing` maps each window to when it last flashed. Before
     2026-12-03 it pulsed until you switched to the window, redrawing the dock 66 times a second meanwhile (about
     20% of a CPU core, even with the dock hidden).
+14. **Internet speed** (2026-12-04, the user asked for it because Windows has no built-in option):
+    - `SysInfo.poll_speed`, once a second in the tick, reads `GetIfTable2` (`MIB_IF_ROW2`, 1352 bytes; 0.4 ms a
+      call) and adds up `InOctets` / `OutOctets` of hardware interfaces that are up and aren't filter layers
+      (`Flags` bit 0 set, bit 1 clear, not loopback). On this laptop that's only the Killer Wi-Fi adapter. Its five
+      filter layers (WFP, QoS, Wi-Fi filters) repeat the same bytes and would multiply the speed.
+    - Each interface is compared with its own last reading, so an adapter that connects or resets doesn't show its
+      whole history as one burst. Any error is logged once and the readout goes blank. The tick also keeps the
+      Windows taskbar hidden, so this code must never raise.
+    - `format_speed`: never more than three digits ('4.2 KB/s', '56 KB/s', '1.2 MB/s'); 1024-based for bytes,
+      1000-based for bits (`speed_bits`).
+    - Drawing: the status item's first part, at a fixed width (`speed_w`: an arrow plus the widest value), so
+      the dock never changes width with the numbers. ↓ download on top, ↑ upload below, values right-aligned.
+    - The dock redraws only when the shown text changes, and not at all while it's hidden (`hidden()` in
+      `status_changed`). Measured: 0.47% of one core while hidden (as before), 1.46% while shown.
+    - Settings: `show_speed` (on by default) and `speed_bits`, in the **Buttons** menu and the status icons'
+      right-click menu. Clicking the speed opens Quick Settings, like the other status icons.
 
 ## Known limitations
 
@@ -240,6 +257,9 @@ scripts read positions from `--state` instead.
 - `python -u dev\stuck_keys_test.py`: 14 checks. A test window records the key messages it gets; the shortcut
   (keys held 0.3 s, then a quick press) must leave it no key pressed without its release, the dock must press
   no keys itself, and scrolls over it must see no modifier held. The old dock failed 4 of these checks.
+- `python -u dev\speed_test.py`: the internet speed readout. The dock reports a speed, keeps its width while the
+  numbers change, a click on the speed opens Quick Settings, and turning `show_speed` off and on in config.json
+  narrows and restores the dock. `--state` prints a `speed:` line, and `speed@x` in `buttons:`.
 - `python -u dev\flash_test.py`: flashes a test window, then checks the pulse stops within seconds, the dock
   idles (under 3% of a core) and switching to the window clears the orange. `--state` prints `animating:` and `flashing:`.
 - `python dev\restore_test.py`: makes its own maximized test window, then minimizes and restores it through the dock. Prints PASS or FAIL.
@@ -393,6 +413,15 @@ Gotchas:
     - Ruled out by tests: the overlay catching scrolls, keys stuck system-wide (Windows corrects both cases),
       memory pressure (4 GB free, no paging) and app hangs (none logged).
     - Rechecked: `dev\regression_test.py` 29 of 29, `dev\admin_app_test.py` 5 of 5, `dev\flash_test.py` 5 of 5.
+- **2026-12-04:** Internet speed on the dock (decision 14), at the user's request: ↓ download over ↑ upload, left of
+  the Wi-Fi icon.
+  - Verified against Windows' own counters, at idle and during a 25 MB download (it read 1.2 MB/s mid-download).
+    `dev\speed_test.py` passes 5 of 5. Screenshots looked right; CPU is 0.47% of a core hidden, 1.46% shown.
+  - My first restart with it crashed at start-up (a variable used before it was set in `speed_w`). The safety net
+    brought the Windows taskbar back and showed its error message; fixed within a minute.
+  - `dev\regression_test.py` couldn't run that day: it needs Edge and Gemini open with one window each and File
+    Explorer closed. Gemini was closed and a File Explorer window was open, and the user's windows weren't closed
+    for a test. The click, focus and panel code wasn't touched; `speed_test.py` covers the status area.
 
 ## Ideas and open items
 

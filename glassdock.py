@@ -119,6 +119,10 @@ try:
     wlanapi = ctypes.WinDLL('wlanapi')
 except OSError:
     wlanapi = None
+try:
+    iphlpapi = ctypes.WinDLL('iphlpapi')
+except OSError:
+    iphlpapi = None
 
 HWND = wt.HWND
 UINT = wt.UINT
@@ -185,6 +189,28 @@ class TRACKMOUSEEVENT(Structure):
 class SYSTEM_POWER_STATUS(Structure):
     _fields_ = [('ACLineStatus', c_ubyte), ('BatteryFlag', c_ubyte), ('BatteryLifePercent', c_ubyte),
                 ('SystemStatusFlag', c_ubyte), ('BatteryLifeTime', DWORD), ('BatteryFullLifeTime', DWORD)]
+
+
+_U64 = ctypes.c_uint64
+
+
+class MIB_IF_ROW2(Structure):
+    """One network interface and its traffic counters (GetIfTable2). 1352 bytes on 64-bit Windows."""
+    _fields_ = [('InterfaceLuid', _U64), ('InterfaceIndex', ctypes.c_ulong), ('InterfaceGuid', c_ubyte * 16),
+                ('Alias', ctypes.c_wchar * 257), ('Description', ctypes.c_wchar * 257),
+                ('PhysicalAddressLength', ctypes.c_ulong), ('PhysicalAddress', c_ubyte * 32),
+                ('PermanentPhysicalAddress', c_ubyte * 32), ('Mtu', ctypes.c_ulong), ('Type', ctypes.c_ulong),
+                ('TunnelType', c_int), ('MediaType', c_int), ('PhysicalMediumType', c_int), ('AccessType', c_int),
+                ('DirectionType', c_int),
+                ('Flags', c_ubyte),   # bit 0 hardware interface, bit 1 filter interface, ...
+                ('OperStatus', c_int), ('AdminStatus', c_int), ('MediaConnectState', c_int),
+                ('NetworkGuid', c_ubyte * 16), ('ConnectionType', c_int),
+                ('TransmitLinkSpeed', _U64), ('ReceiveLinkSpeed', _U64),
+                ('InOctets', _U64), ('InUcastPkts', _U64), ('InNUcastPkts', _U64), ('InDiscards', _U64),
+                ('InErrors', _U64), ('InUnknownProtos', _U64), ('InUcastOctets', _U64), ('InMulticastOctets', _U64),
+                ('InBroadcastOctets', _U64), ('OutOctets', _U64), ('OutUcastPkts', _U64), ('OutNUcastPkts', _U64),
+                ('OutDiscards', _U64), ('OutErrors', _U64), ('OutUcastOctets', _U64), ('OutMulticastOctets', _U64),
+                ('OutBroadcastOctets', _U64), ('OutQLen', _U64)]
 
 
 class PAINTSTRUCT(Structure):
@@ -340,6 +366,9 @@ GetTokenInformation = fn(advapi32, 'GetTokenInformation', BOOL, HANDLE, c_int, c
 GetSidSubAuthorityCount = fn(advapi32, 'GetSidSubAuthorityCount', POINTER(ctypes.c_ubyte), c_void_p)
 GetSidSubAuthority = fn(advapi32, 'GetSidSubAuthority', POINTER(DWORD), c_void_p, DWORD)
 GetSystemPowerStatus = fn(kernel32, 'GetSystemPowerStatus', BOOL, POINTER(SYSTEM_POWER_STATUS))
+if iphlpapi:
+    GetIfTable2 = fn(iphlpapi, 'GetIfTable2', DWORD, POINTER(c_void_p))
+    FreeMibTable = fn(iphlpapi, 'FreeMibTable', None, c_void_p)
 GetTimeFormatEx = fn(kernel32, 'GetTimeFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int)
 GetDateFormatEx = fn(kernel32, 'GetDateFormatEx', c_int, wt.LPCWSTR, DWORD, c_void_p, wt.LPCWSTR, wt.LPWSTR, c_int,
                      wt.LPCWSTR)
@@ -1329,6 +1358,8 @@ DEFAULTS = {
     'show_taskview': False,
     'show_battery_percent': True,
     'show_date': True,
+    'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
+    'speed_bits': False,      # show it in Kbps / Mbps instead of KB/s / MB/s
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
     'start_with_windows': False,
@@ -1777,6 +1808,10 @@ class SysInfo:
         self.muted = False
         self.battery = None       # (percent, charging, saver) or None
         self.time_s = self.date_s = self.long_date = ''
+        self.speed_on, self.bits = True, False   # set from the settings by Dock.relayout
+        self.down = self.up = 0.0                # bytes a second, over the last tick
+        self.down_s = self.up_s = ''             # as shown on the dock
+        self._if_bytes, self._if_t = None, 0.0   # each counted interface's (in, out) at the last reading
 
     @staticmethod
     def _create(clsid, iid):
@@ -1790,7 +1825,50 @@ class SysInfo:
 
     def snapshot(self):
         return (self.net, self.ssid, self.signal, self.internet, self.volume, self.muted, self.battery,
-                self.time_s, self.date_s)
+                self.time_s, self.date_s, self.down_s, self.up_s)
+
+    def set_speed_options(self, on, bits):
+        self.speed_on, self.bits = bool(on), bool(bits)
+        if not self.speed_on:
+            self._if_bytes = None
+        self.down_s = format_speed(self.down, self.bits) if self.speed_on else ''
+        self.up_s = format_speed(self.up, self.bits) if self.speed_on else ''
+
+    def poll_speed(self):
+        """Download and upload speed over the last tick, from Windows' own traffic counters (GetIfTable2). Only
+        real adapters count: hardware interfaces that are up and aren't filter layers (QoS, firewall and Wi-Fi
+        filters repeat the same bytes on the same adapter). Each interface is compared with its own last reading,
+        so an adapter that connects or resets doesn't show its whole history as one burst."""
+        if not self.speed_on or not iphlpapi:
+            return
+        now, cur = time.perf_counter(), {}
+        try:
+            p = c_void_p()
+            if GetIfTable2(byref(p)) == 0 and p:
+                try:
+                    for r in (MIB_IF_ROW2 * c_ulong.from_address(p.value).value).from_address(p.value + 8):
+                        if r.Flags & 1 and not r.Flags & 2 and r.OperStatus == 1 and r.Type != 24:  # 24 = loopback
+                            cur[r.InterfaceLuid] = (r.InOctets, r.OutOctets)
+                finally:
+                    FreeMibTable(p)
+        except Exception:
+            # this runs inside the 1 s tick, which also keeps the Windows taskbar hidden: never let it fail that
+            if not getattr(self, '_speed_err', False):
+                self._speed_err = True
+                log('internet speed unavailable:', traceback.format_exc())
+            self.down_s = self.up_s = ''
+            return
+        prev, dt = self._if_bytes, now - self._if_t
+        self._if_bytes, self._if_t = cur, now
+        down = up = 0
+        if prev is not None and dt > 0:
+            for luid, (i, o) in cur.items():
+                if luid in prev:
+                    down += max(0, i - prev[luid][0])
+                    up += max(0, o - prev[luid][1])
+            down, up = down / dt, up / dt
+        self.down, self.up = float(down), float(up)
+        self.down_s, self.up_s = format_speed(self.down, self.bits), format_speed(self.up, self.bits)
 
     def poll_all(self):
         self.poll_clock()
@@ -1937,6 +2015,22 @@ def wifi_glyph(signal):
     if signal is None or signal >= 75:
         return '\uE701'
     return '\uE874' if signal >= 50 else ('\uE873' if signal >= 25 else '\uE872')
+
+
+def format_speed(bytes_per_s, bits=False):
+    """'0 KB/s', '4.2 KB/s', '56 KB/s', '1.2 MB/s', '24 MB/s' (or Kbps / Mbps with bits). It never shows more than
+    three digits, so the text keeps about the same width as the numbers change."""
+    if bits:
+        v, units, base = bytes_per_s * 8 / 1000.0, ('Kbps', 'Mbps', 'Gbps'), 1000.0
+    else:
+        v, units, base = bytes_per_s / 1024.0, ('KB/s', 'MB/s', 'GB/s'), 1024.0
+    i = 0
+    while v >= 999.5 and i < len(units) - 1:
+        v /= base
+        i += 1
+    if v < 0.05:
+        return '0 ' + units[i]
+    return ('%.1f %s' if v < 9.95 else '%.0f %s') % (v, units[i])
 
 
 # =============================================================================
@@ -2434,9 +2528,18 @@ class Dock:
             'taskview': glyph_icon('\uE7C4', B, t.text, 0.5),
         }
 
+    def speed_w(self):
+        """Fixed width for the speed readout (an arrow plus the widest value it can show), so the dock doesn't
+        change width as the numbers change."""
+        s = self.scale
+        f = font('ui', 11 * s)
+        samples =('888 Kbps', '888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('888 KB/s', '888 MB/s')
+        return measure('↓', f)[0] + 3 * s + max(measure(x, f)[0] for x in samples) + 2 * s
+
     def status_parts(self):
         s, t, si = self.scale, self.theme, self.sys
-        parts = [('net', 20 * s), ('vol', 20 * s)]
+        parts = [('speed', self.speed_w())] if self.cfg.get('show_speed', True) else []
+        parts += [('net', 20 * s), ('vol', 20 * s)]
         if si.battery:
             parts.append(('bat', 20 * s))
             if self.cfg.get('show_battery_percent', True):
@@ -2444,9 +2547,21 @@ class Dock:
                 parts.append(('pct', w + 2 * s))
         return parts
 
+    def status_signature(self):
+        """What the status and clock widths depend on: when it changes, the dock lays itself out again."""
+        si, cfg = self.sys, self.cfg
+        return (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
+                cfg.get('show_battery_percent'), cfg.get('show_date'), cfg.get('show_speed', True),
+                cfg.get('speed_bits'))
+
+    def hidden(self):
+        """Fully out of sight: slid away (auto-hide) or hidden for a full-screen app."""
+        return self.fs_hidden or (self.hide_target > 0 and self.hide_offset == self.hide_target)
+
     def relayout(self):
         self.update_metrics()
         s, cfg = self.scale, self.cfg
+        self.sys.set_speed_options(cfg.get('show_speed', True), cfg.get('speed_bits'))
         icon = max(18, min(64, int(cfg.get('icon_size', 30))))
         cfg['icon_size'] = icon
         if self.icon_px_cache != (icon, s, cfg.get('magnify'), cfg.get('magnify_amount')):
@@ -2498,8 +2613,7 @@ class Dock:
         add('clock', max(tw, dw) + 22 * s)
         self.items = items
         self.body_w = x + pad
-        self.status_sig = (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
-                           cfg.get('show_battery_percent'), cfg.get('show_date'))
+        self.status_sig = self.status_signature()
         self.side_pad = int(round(20 * s))
         mag = cfg['magnify_amount'] if cfg.get('magnify') else 0.0
         self.top_extra = int(round((icon * mag + 46) * s))
@@ -3073,6 +3187,11 @@ class Dock:
         m.sep()
         m.add('Power & battery', lambda: shell_open('ms-settings:batterysaver'))
         m.add('Quick settings', lambda: press_keys(VK_LWIN, ord('A')))
+        m.sep()
+        c = self.cfg
+        m.add('Show internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
+        m.add('Speed in Mbps (bits)', lambda: self.toggle('speed_bits'), checked=c.get('speed_bits'),
+              enabled=c.get('show_speed', True))
         return m
 
     def clock_menu(self):
@@ -3110,6 +3229,9 @@ class Dock:
         btn.add('Search', lambda: self.toggle('show_search'), checked=c.get('show_search'))
         btn.add('Task View', lambda: self.toggle('show_taskview'), checked=c.get('show_taskview'))
         btn.add('Battery percentage', lambda: self.toggle('show_battery_percent'), checked=c.get('show_battery_percent'))
+        btn.add('Internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
+        btn.add('Internet speed in Mbps (bits)', lambda: self.toggle('speed_bits'), checked=c.get('speed_bits'),
+                enabled=c.get('show_speed', True))
         btn.add('Date under the time', lambda: self.toggle('show_date'), checked=c.get('show_date'))
         m.add('Magnify icons on hover', lambda: self.toggle('magnify'), checked=c.get('magnify'))
         m.add('Show app names on hover', lambda: self.toggle('labels'), checked=c.get('labels'))
@@ -3386,7 +3508,17 @@ class Dock:
         x = x0 + 10 * s
         gf = font('icon', 16 * s)
         for kind, w in self.status_parts():
-            if kind == 'net':
+            if kind == 'speed':
+                # download on top, upload below (like the clock's two lines); arrows in a column, values
+                # right-aligned so their units line up next to the Wi-Fi icon
+                f = font('ui', 11 * s)
+                aw = measure('↓', f)[0]
+                vx, vw = x + aw + 3 * s, w - aw - 3 * s
+                c.text('↓', f, t.text2, x, cy - 17 * s, aw + 2 * s, 16.5 * s, 0, 2)
+                c.text(si.down_s, f, t.text, vx, cy - 17 * s, vw, 16.5 * s, 2, 2)
+                c.text('↑', f, t.text2, x, cy + 0.5 * s, aw + 2 * s, 16.5 * s, 0, 0)
+                c.text(si.up_s, f, t.text, vx, cy + 0.5 * s, vw, 16.5 * s, 2, 0)
+            elif kind == 'net':
                 if si.net == 'wifi':
                     c.text('\uE701', gf, t.dim, x, cy - 12 * s, w, 24 * s)
                     c.text(wifi_glyph(si.signal), gf, t.text, x, cy - 12 * s, w, 24 * s)
@@ -3636,6 +3768,7 @@ class Dock:
         before = self.sys.snapshot()
         self.sys.poll_clock()
         self.sys.poll_volume()
+        self.sys.poll_speed()
         if self.tick_n % 4 == 1:
             self.sys.poll_network()
         if self.tick_n % 10 == 1:
@@ -3654,12 +3787,10 @@ class Dock:
             self.status_changed()
 
     def status_changed(self):
-        si, cfg = self.sys, self.cfg
-        sig = (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
-               cfg.get('show_battery_percent'), cfg.get('show_date'))
-        if sig != self.status_sig:
+        if self.status_signature() != self.status_sig:
             self.relayout()
-        else:
+        elif not self.hidden():
+            # (while it's out of sight there's nothing to redraw; sliding back up draws every frame anyway)
             self.request_render()
         if self.panel.visible and not self.panel.drag:
             self.panel.render()
@@ -3917,6 +4048,8 @@ class Dock:
                 n_sep += 1
             key = it.group.key if it.kind == 'app' else 'sep%d' % n_sep if it.kind == 'sep' else it.kind
             centre[key] = int(self.win_x + self.side_pad + it.x + it.w / 2.0)
+            if it.kind == 'status' and self.cfg.get('show_speed', True):   # the speed readout, the status's first part
+                centre['speed'] = int(self.win_x + self.side_pad + it.x + 10 * self.scale + self.speed_w() / 2.0)
         lines.append('buttons: ' + '  '.join('%s@%d' % (k, v) for k, v in centre.items()
                                               if not k.startswith(('pin:', 'run:'))))
         lines.append('apps:')
@@ -3929,6 +4062,7 @@ class Dock:
         si = self.sys
         lines.append('status: net=%s signal=%s internet=%s volume=%s muted=%s battery=%s time=%s %s'
                      % (si.net, si.signal, si.internet, si.volume, si.muted, si.battery, si.time_s, si.date_s))
+        lines.append('speed: down=%d up=%d bytes/s, shown as "%s" / "%s"' % (si.down, si.up, si.down_s, si.up_s))
         with open(os.path.join(APP_DIR, 'state.txt'), 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines) + '\n')
 

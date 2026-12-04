@@ -52,6 +52,9 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   - Right-click: a list of its windows, **New window**, **Pin/Unpin**, **Close**.
   - Drag a pinned icon sideways to reorder it. Drag it up off the dock to remove it.
 - **^** shows the hidden tray icons (OneDrive, PenScreen and so on).
+- **Internet speed**: live download (↓) and upload (↑) speed, updated every second, next to the Wi-Fi icon. Windows
+  has no built-in option for this. It shows KB/s and MB/s; to show Kbps and Mbps instead, or to hide it, right-click
+  it (or use **Buttons** in the dock's menu).
 - **Wi-Fi, volume and battery**: click for the glass Quick Settings panel:
   - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which opens Windows' full panel;
   - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
@@ -84,7 +87,7 @@ change `last_app_hotkey` in the settings file. To turn off the fade, set `switch
 
 Right-click an empty part of the dock: icon size, dark or light glass, frosted glass, corner roundness (subtle,
 rounded, Mac-like or pill), magnification, app names, window previews, auto-hide, keeping maximized windows above the
-dock, which buttons to show, and start with Windows.
+dock, which buttons to show (including the internet speed and its units), and start with Windows.
 
 The glass is a live blur of whatever is behind the dock. Its tint adapts: clearer over dark backgrounds and smokier
 over bright ones, so icons and text stay readable. **Frosted glass** makes it less see-through.
