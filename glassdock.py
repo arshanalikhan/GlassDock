@@ -4746,7 +4746,8 @@ class TouchpadTaps:
             else None
         fg = GetForegroundWindow()
         root = (GetAncestor(fg, GA_ROOTOWNER) or fg) if fg else None
-        group = next((g for g in self.d.group_list if aumid and (g.aumid or '').lower() == aumid), None)
+        group = next((g for g in self.d.group_list if aumid and aumid in ((g.aumid or '').lower(),
+                                                                         g.key.lower().split(':', 1)[-1])), None)
         if group is not None and root in group.windows:
             log('touchpad %s tap: %s is in front, minimizing it' % (corner, target))
             PostMessageW(root, WM_SYSCOMMAND, SC_MINIMIZE, 0)
