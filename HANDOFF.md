@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-04, 11:30 IST. Update this file with every change.
+**Last updated:** 2026-12-06, 12:25 IST. Update this file with every change.
 
 ## Status: running again (2026-12-03)
 
@@ -248,6 +248,22 @@ All of this was verified live on this machine.
     units. Set for the user: top-left → WhatsApp Beta (`shell:AppsFolder\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App`).
     Windows still treats the tap as a click at the pointer. Logic tested with simulated finger data (6 cases);
     a real tap is logged as "touchpad top-left tap: opening …".
+    - Tapping again while the corner's app is in front minimizes it (matched by app ID, or by the pin key for
+      pinned apps like File Explorer).
+    - A corner may hold a list `[one tap, two taps, three taps]`. The dock counts taps on the same corner that
+      follow within 0.45 s (`T_TAPS` timer, `fire`) and runs the matching one; with the last one in the list, it
+      runs at once.
+    - **Touchpad corners** menu (right-click the dock): corner → One/Two/Three taps → the app in front, Show
+      desktop, File Explorer or Nothing (`corners_menu`, `set_corner`, `describe_target`).
+    - The user's setup: top-left = [main Claude, `Desktop\iitm.lnk`, `Desktop\iitr.lnk`], bottom-left = WhatsApp,
+      top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
+      All three Claude copies share one app ID, so a single tap while iitm/iitr is in front minimizes that.
+16. **Data used per network** also shows in the Quick Settings panel (a row above the battery: all networks today
+    and since the first day on record, then the current network) and in the status icons' hover label. Totals
+    say "since 6 Oct", never "all time": Windows keeps only 59 days, so nothing older exists on the PC.
+17. **Demo mode for screenshots:** `GLASSDOCK_DEMO=1` shows generic network names ("Home Wi-Fi", …) via
+    `shown_net`. `dev\backdrop.py` puts a plain gradient window over the screen, just under the dock, so no desktop
+    icons, files or windows show behind the glass. For README screenshots without personal details.
 
 ## Known limitations
 
@@ -445,6 +461,23 @@ Gotchas:
   - `dev\regression_test.py` couldn't run that day: it needs Edge and Gemini open with one window each and File
     Explorer closed. Gemini was closed and a File Explorer window was open, and the user's windows weren't closed
     for a test. The click, focus and panel code wasn't touched; `speed_test.py` covers the status area.
+  - Units: briefly Mbps by default, then back to bytes at the user's request: KB/s, MB/s from 1024 KB/s.
+  - Data used per network (decision 14 notes): counted per day in usage.json; Windows' 59-day history imported
+    at start-up (`dev\import_usage.ps1`, WinRT). 107 days for 6 networks on the first run.
+  - Bug: the dock froze (a black block) every 60 s. `DataUsage.add` saved while holding a non-reentrant lock that
+    `save` took again. The watchdog's stack dump in the log showed it at once; fixed with an RLock.
+  - Menu labels showed "Network internet settings": `&` is a shortcut marker in Windows menus; now `&&`.
+  - "All time" was wrong (253 GB isn't two years of use): relabeled "since 6 Oct".
+- **2026-12-06:**
+  - The user asked about tapping the screen; this laptop has no touchscreen and no motion sensor, so: touchpad
+    corner taps (decision 15), with toggle, one/two/three taps and a menu to set them. All verified with real taps.
+  - Quick Settings panel: a Data used row (decision 16).
+  - README rewritten with every feature, an overview and a measured Memory and battery table: 32.5 MB (Task
+    Manager), about 1% of one core (0.8–1.4% hidden over three 20 s windows), Python itself about 4 MB; Explorer
+    (which hosts the Windows taskbar) about 320 MB.
+  - Demo mode and backdrop for README screenshots (decision 17). The first capture run was stopped by the user
+    partway: dock.png, quick_settings.png and data_menu.png were taken (in %TEMP%\gd-shots, not yet checked or
+    committed); the user's corner settings were restored from the backup and the dock restarted normally.
 
 ## Ideas and open items
 
