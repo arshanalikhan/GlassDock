@@ -3,3 +3,4 @@ __pycache__/
 *.png
 state.txt
 glassdock.log
+!docs/*.png

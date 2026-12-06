@@ -2055,7 +2055,8 @@ def wifi_glyph(signal):
 
 
 DEMO = os.environ.get('GLASSDOCK_DEMO') == '1'   # for README screenshots: generic network names
-_DEMO_NAMES = ['Home Wi-Fi', 'Office Wi-Fi', 'Phone hotspot', 'Café Wi-Fi', 'Library Wi-Fi', 'Hotel Wi-Fi']
+_DEMO_NAMES = ['Home Wi-Fi', 'Office Wi-Fi', 'Phone hotspot', 'Café Wi-Fi', 'Library Wi-Fi', 'Hotel Wi-Fi',
+               'Airport Wi-Fi', 'Train Wi-Fi', 'Campus Wi-Fi', 'Friend’s Wi-Fi', 'Guest Wi-Fi', 'Ethernet']
 _demo_map = {}
 
 

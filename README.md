@@ -6,6 +6,8 @@ It is one Python file, `glassdock.py`. It uses only Python's standard library an
 (user32, gdi32, GDI+, DWM, shell32, ole32, wlanapi, iphlpapi). It downloads nothing, installs nothing, and never goes
 online.
 
+![GlassDock: apps, live internet speed, Wi-Fi, volume, battery and the clock](docs/dock.png)
+
 **At a glance**
 
 - A Mac-like glass dock with your pinned and running apps, live window previews and magnifying icons.
@@ -73,6 +75,8 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 
 ### Wi-Fi, volume and battery
 
+<img src="docs/quick_settings.png" alt="The glass Quick Settings panel" width="320" align="right">
+
 Click them for the glass Quick Settings panel:
 
 - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page),
@@ -84,6 +88,8 @@ Click outside the panel to close it. Scroll over the status icons to change the 
 sound and power settings, data usage, and the internet speed options. The Quick Settings panel also shows the data
 used today and since the first day on record, and today's use on the network you're on. Hovering over them shows the network, the data
 used, the volume and the battery.
+
+<br clear="right">
 
 ### Internet speed
 
@@ -109,6 +115,10 @@ The dock adds up what you download and upload on each Wi-Fi network (by name) an
   keeps growing.
 - It's kept only on this PC, in `%APPDATA%\GlassDock\usage.json`.
 
+![Data used per network, with an All networks total](docs/data_menu.png)
+
+<sub>Screenshots use demo network names.</sub>
+
 ## Touchpad corner taps
 
 Tap a corner of the touchpad to open an app. One, two or three quick taps on the same corner can each open
@@ -123,6 +133,8 @@ something different, and tapping again while that app is in front minimizes it, 
 - **Nothing**.
 
 Each entry shows what's set now.
+
+![Setting a touchpad corner from the dock's menu](docs/corners_menu.png)
 
 **Anything else** (any app, shortcut, program or website) goes in the settings file (**Edit settings file…**):
 
