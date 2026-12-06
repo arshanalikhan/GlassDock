@@ -3362,6 +3362,74 @@ class Dock:
         m.add('Show desktop', lambda: press_keys(VK_LWIN, ord('D')))
         return m
 
+    SHOW_DESKTOP = 'shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}'
+    EXPLORER = 'shell:AppsFolder\\Microsoft.Windows.Explorer'
+
+    def describe_target(self, target):
+        """A short name for a touchpad-corner target: the dock app it opens, 'Show desktop', a shortcut's name..."""
+        if not target:
+            return 'nothing'
+        if target == self.SHOW_DESKTOP:
+            return 'Show desktop'
+        if target.lower().startswith('shell:appsfolder\\'):
+            aid = target.split('\\', 1)[1].lower()
+            for g in self.group_list:
+                if aid in ((g.aumid or '').lower(), g.key.lower().split(':', 1)[-1]):
+                    return g.name
+            return 'File Explorer' if aid == 'microsoft.windows.explorer' else aid.split('!')[0].split('_')[0]
+        return os.path.splitext(os.path.basename(target))[0] or target
+
+    def corner_actions(self, corner):
+        v = (self.cfg.get('touchpad_corners') or {}).get(corner)
+        return list(v) if isinstance(v, list) else ([v] if v else [])
+
+    def set_corner(self, corner, taps, target):
+        """taps: 1, 2 or 3. Stores a plain value for one action, a list [one, two, three taps] for more."""
+        acts = self.corner_actions(corner)
+        while len(acts) < taps:
+            acts.append(None)
+        acts[taps - 1] = target
+        while acts and not acts[-1]:
+            acts.pop()
+        corners = dict(self.cfg.get('touchpad_corners') or {})
+        if not acts:
+            corners.pop(corner, None)
+        else:
+            corners[corner] = acts[0] if len(acts) == 1 else acts
+        self.set_opt('touchpad_corners', corners)
+
+    def front_app_target(self):
+        """(name, target) for the app you were using when you opened the menu, or (None, None)."""
+        h = self.click_fg or self.last_fg
+        g = next((g for g in self.group_list if h in g.windows), None)
+        if g is None:
+            return None, None
+        if g.aumid:
+            return g.name, 'shell:AppsFolder\\' + g.aumid
+        if g.key.startswith('pin:') and ':' in g.key:
+            return g.name, 'shell:AppsFolder\\' + g.key.split(':', 1)[1]
+        return (g.name, g.exe) if g.exe else (None, None)
+
+    def corners_menu(self, m):
+        name, front = self.front_app_target()
+        for corner in TOUCHPAD_CORNERS:
+            acts = self.corner_actions(corner)
+            cm = m.sub(corner.replace('-', ' ').capitalize())
+            for taps, label in ((1, 'One tap'), (2, 'Two taps'), (3, 'Three taps')):
+                cur = acts[taps - 1] if len(acts) >= taps else None
+                tm = cm.sub('%s: %s' % (label, self.describe_target(cur)))
+                if front:
+                    tm.add('The app in front: %s' % name,
+                           lambda c=corner, t=taps, f=front: self.set_corner(c, t, f), checked=cur == front)
+                tm.add('Show desktop', lambda c=corner, t=taps: self.set_corner(c, t, self.SHOW_DESKTOP),
+                       checked=cur == self.SHOW_DESKTOP)
+                tm.add('File Explorer', lambda c=corner, t=taps: self.set_corner(c, t, self.EXPLORER),
+                       checked=cur == self.EXPLORER)
+                tm.add('Nothing', lambda c=corner, t=taps: self.set_corner(c, t, None), checked=not cur)
+        m.sep()
+        m.add('Other apps, shortcuts or websites: edit settings file…',
+              lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
+
     def dock_menu(self):
         c = self.cfg
         m = Menu()
@@ -3384,6 +3452,7 @@ class Dock:
                          ('Corners: pill', 99)):
             look.add(label, lambda v=v: self.set_opt('corner_radius', v),
                      checked=live and c.get('corner_radius', 18) == v, enabled=live)
+        self.corners_menu(m.sub('Touchpad corners'))
         btn = m.sub('Buttons')
         btn.add('Search', lambda: self.toggle('show_search'), checked=c.get('show_search'))
         btn.add('Task View', lambda: self.toggle('show_taskview'), checked=c.get('show_taskview'))
