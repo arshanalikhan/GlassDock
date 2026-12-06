@@ -546,6 +546,7 @@ T_SEARCH = 12
 T_ACTIVATE = 13
 T_REFOCUS = 14
 T_HOTKEY = 15
+T_TAPS = 16
 FLASH_PULSE = 5.0   # seconds an orange "needs attention" mark pulses before it stays steady (and stops redrawing)
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
@@ -4192,6 +4193,8 @@ class Dock:
             self.give_back_focus()
         elif tid == T_HOTKEY:
             self.on_hotkey_timer()
+        elif tid == T_TAPS:
+            self.taps.fire()
 
     def show_preview(self, it):
         cx = self.win_x + self.side_pad + it.x + it.w / 2.0
@@ -4648,6 +4651,7 @@ class TouchpadTaps:
         self.down = None          # (t, x, y) of the finger that came down, or None
         self.multi = False        # another finger joined: not a tap
         self.last_tap = None      # (t, corner) for double taps
+        self.pending = None       # (corner, taps so far, time of the last, actions) while counting taps
         self.ok = False
         try:
             self.hid = ctypes.WinDLL('hid')
@@ -4736,6 +4740,30 @@ class TouchpadTaps:
         target = corners.get(corner)
         if not target:
             return
+        if isinstance(target, list):
+            # several actions: [one tap, two taps, three taps, ...]. Count taps on this corner that follow within
+            # 0.45 s, then run the one matching the count (at once when it's the last one there is).
+            prev = self.pending
+            count = prev[1] + 1 if prev and prev[0] == corner and now - prev[2] < 0.45 else 1
+            self.pending = (corner, count, now, target)
+            if count >= len(target):
+                self.fire()
+            else:
+                SetTimer(self.d.hwnd, T_TAPS, 450, None)
+            return
+        self.open(corner, target)
+
+    def fire(self):
+        KillTimer(self.d.hwnd, T_TAPS)
+        p, self.pending = self.pending, None
+        if p:
+            corner, count, _, actions = p
+            action = actions[min(count, len(actions)) - 1]
+            if action:
+                self.open(corner, action)
+
+    def open(self, corner, target):
+        now = time.time()
         if self.d.cfg.get('touchpad_double_tap'):
             prev, self.last_tap = self.last_tap, (now, corner)
             if not (prev and prev[1] == corner and now - prev[0] < 0.5):
