@@ -2054,6 +2054,20 @@ def wifi_glyph(signal):
     return '\uE874' if signal >= 50 else ('\uE873' if signal >= 25 else '\uE872')
 
 
+DEMO = os.environ.get('GLASSDOCK_DEMO') == '1'   # for README screenshots: generic network names
+_DEMO_NAMES = ['Home Wi-Fi', 'Office Wi-Fi', 'Phone hotspot', 'Café Wi-Fi', 'Library Wi-Fi', 'Hotel Wi-Fi']
+_demo_map = {}
+
+
+def shown_net(name):
+    """The network name to show: the real one, or a generic one in demo mode."""
+    if not DEMO or not name:
+        return name
+    if name not in _demo_map:
+        _demo_map[name] = _DEMO_NAMES[len(_demo_map) % len(_DEMO_NAMES)]
+    return _demo_map[name]
+
+
 def format_bytes(n):
     for unit in ('B', 'KB', 'MB', 'GB'):
         if n < 1024 or unit == 'GB':
@@ -3345,7 +3359,8 @@ class Dock:
             du.sep()
         for net, today, month, total in rows:
             du.add('%s:  today %s  ·  this month %s  ·  since %s: %s'
-                   % (net, format_bytes(today), format_bytes(month), since, format_bytes(total)), lambda: None)
+                   % (shown_net(net), format_bytes(today), format_bytes(month), since, format_bytes(total)),
+                   lambda: None)
         m.sep()
         c = self.cfg
         m.add('Show internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
@@ -3785,7 +3800,7 @@ class Dock:
         if k == 'status':
             parts = []
             if si.net == 'wifi':
-                parts.append('Wi-Fi%s' % ((': ' + si.ssid) if si.ssid else ''))
+                parts.append('Wi-Fi%s' % ((': ' + shown_net(si.ssid)) if si.ssid else ''))
             elif si.net == 'ethernet':
                 parts.append('Ethernet' + ('' if si.internet else ' (no internet)'))
             else:
@@ -5122,7 +5137,7 @@ class QuickPanel:
             x, y, w, h = self.regions['tile:' + key]
             on = (key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
             if key == 'wifi':
-                label = si.ssid if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
+                label = shown_net(si.ssid) if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
             bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
             c.fill_rrect(x, y, w, h, 12 * s, bg)
             fg = 0xFF000000 if (on and not t.light) else (0xFFFFFFFF if on else t.text)
@@ -5163,7 +5178,7 @@ class QuickPanel:
             net = si.ssid or getattr(si, 'net_name', '')
             cur = next((r for r in rows_u if r[0] == net), None)
             if cur:
-                c.text('%s: today %s  ·  this month %s' % (net, format_bytes(cur[1]), format_bytes(cur[2])),
+                c.text('%s: today %s  ·  this month %s' % (shown_net(net), format_bytes(cur[1]), format_bytes(cur[2])),
                        font('ui', 11 * s), t.text2, 48 * s, dy + 28 * s, self.w - 60 * s, 20 * s, 0, 1, clip=True)
         else:
             c.text('Data used: nothing counted yet', font('ui', 12.5 * s), t.text2, 48 * s, dy + 4 * s,
