@@ -86,7 +86,7 @@ Windows laptops have). Set it in the settings file, for example:
 Corners: `top-left`, `top-right`, `bottom-left`, `bottom-right`. The value is anything Windows can open: an app ID
 as `shell:AppsFolder\<AppID>` (`Get-StartApps` in Windows PowerShell lists them), a program path or a website.
 Only a short, still tap inside the corner counts (a press longer than 0.3 s, a drag or two fingers don't), and the
-tap still clicks where the pointer is, as any touchpad tap does. Set `"touchpad_double_tap": true` to need two taps.
+tap still clicks where the pointer is, as any touchpad tap does. Tapping again while that app is in front minimizes it, so you're back in the app you were using (or the desktop). Set `"touchpad_double_tap": true` to need two taps.
 It costs nothing while you aren't touching the touchpad.
 
 ## Jump to your last app (four-finger swipe)

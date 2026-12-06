@@ -4741,6 +4741,16 @@ class TouchpadTaps:
             if not (prev and prev[1] == corner and now - prev[0] < 0.5):
                 return
             self.last_tap = None
+        # tapping again while that app is in front sends it away: back to the app before it, or the desktop
+        aumid = target.split('shell:AppsFolder\\', 1)[1].lower() if target.lower().startswith('shell:appsfolder\\') \
+            else None
+        fg = GetForegroundWindow()
+        root = (GetAncestor(fg, GA_ROOTOWNER) or fg) if fg else None
+        group = next((g for g in self.d.group_list if aumid and (g.aumid or '').lower() == aumid), None)
+        if group is not None and root in group.windows:
+            log('touchpad %s tap: %s is in front, minimizing it' % (corner, target))
+            PostMessageW(root, WM_SYSCOMMAND, SC_MINIMIZE, 0)
+            return
         log('touchpad %s tap: opening %s' % (corner, target))
         send_empty_input()        # lets the app that opens come to the front
         shell_open(target)
