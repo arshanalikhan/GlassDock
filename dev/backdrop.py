@@ -57,7 +57,8 @@ wc = WNDCLASSW(lpfnWndProc=wndproc, hInstance=ctypes.WinDLL('kernel32').GetModul
 u.RegisterClassW(ctypes.byref(wc))
 # topmost, never activated, not in Alt+Tab
 h = u.CreateWindowExW(0x8 | 0x08000000 | 0x80, wc.lpszClassName, 'backdrop', 0x80000000 | 0x10000000,
-                      0, 0, W, H, None, None, wc.hInstance, None)
+                      0, 1, W, H - 1, None, None, wc.hInstance, None)   # not exactly full screen: the dock
+#                                                                       hides for full-screen apps
 for cls in ('GlassDockBody', 'GlassDockMain'):   # keep the dock above it
     d = None
     while True:
