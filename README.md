@@ -77,7 +77,9 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 ## Touchpad corner taps
 
 A quick one-finger tap in a corner of the touchpad can open an app (it needs a precision touchpad, which most
-Windows laptops have). Set it in the settings file, for example:
+Windows laptops have). Set it up from the dock: right-click an empty part of it → **Touchpad corners** → a corner →
+**One tap / Two taps / Three taps** → the app in front, Show desktop, File Explorer or Nothing. Anything else (any app,
+shortcut or website) goes in the settings file, for example:
 
 ```json
 "touchpad_corners": { "top-left": "shell:AppsFolder\\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App" }
