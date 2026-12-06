@@ -239,6 +239,16 @@ All of this was verified live on this machine.
     - Settings: `show_speed` (on by default) and `speed_bits`, in the **Buttons** menu and the status icons'
       right-click menu. Clicking the speed opens Quick Settings, like the other status icons.
 
+15. **Touchpad corner taps** (2026-12-06, user request; the user first asked about tapping the screen, but this
+    Acer Swift SFG14-71 has no touchscreen and no accelerometer). `TouchpadTaps` registers for raw touchpad input
+    (HID usage page 0x0D, usage 0x05, RIDEV_INPUTSINK so it works in the background) and parses WM_INPUT with
+    hid.dll (`HidP_GetUsages` tip switch 0x42, X/Y 0x30/0x31, contact count 0x54). A tap = one finger, down and
+    up within 0.3 s, moving under 3% of the pad, starting in a corner zone (16% × 20%); then `shell_open` of
+    `touchpad_corners[corner]` after `send_empty_input` (so the app comes forward). The pad reports 3204 × 1945
+    units. Set for the user: top-left → WhatsApp Beta (`shell:AppsFolder\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App`).
+    Windows still treats the tap as a click at the pointer. Logic tested with simulated finger data (6 cases);
+    a real tap is logged as "touchpad top-left tap: opening …".
+
 ## Known limitations
 
 - No unread badges (for example WhatsApp's count), progress bars or jump lists. Those reach only Explorer's taskbar.
