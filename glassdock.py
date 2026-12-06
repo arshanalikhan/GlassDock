@@ -1359,6 +1359,8 @@ DEFAULTS = {
     'show_battery_percent': True,
     'show_date': True,
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
+    'touchpad_corners': {},   # e.g. {"top-left": "shell:AppsFolder\\<app id>"}: a quick tap there opens it
+    'touchpad_double_tap': False,
     'speed_bits': False,      # false: KB/s, then MB/s from 1024 KB/s; true: Mbps
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
@@ -2585,6 +2587,7 @@ class Dock:
         RegisterShellHookWindow(self.hwnd)
         self.mru = [wi.hwnd for wi in getattr(self, '_last_infos', [])]   # most recently used first (z-order)
         self.switcher = SwitchOverlay(self)
+        self.taps = TouchpadTaps(self)
         self.register_hotkey()
         self.update_appbar()
         if self.cfg.get('hide_windows_taskbar', True):
@@ -4346,6 +4349,10 @@ class Dock:
             self.icon_px_cache = None
             self.relayout()
             return 0
+        if msg == WM_INPUT:
+            if getattr(self, 'taps', None) is not None:
+                self.taps.on_input(lp)
+            return None
         if msg == WM_HOTKEY:
             if wp == HOTKEY_LAST_APP:
                 self.hotkey_t0 = time.time()
@@ -4591,6 +4598,153 @@ class Preview:
 # =============================================================================
 #  Last-app switch transition
 # =============================================================================
+
+class _RAWINPUTDEVICE(Structure):
+    _fields_ = [('usUsagePage', c_ushort), ('usUsage', c_ushort), ('dwFlags', DWORD), ('hwndTarget', HWND)]
+
+
+class _RAWINPUTHEADER(Structure):
+    _fields_ = [('dwType', DWORD), ('dwSize', DWORD), ('hDevice', HANDLE), ('wParam', WPARAM)]
+
+
+class _HIDP_CAPS(Structure):
+    _fields_ = [('Usage', c_ushort), ('UsagePage', c_ushort), ('InputReportByteLength', c_ushort),
+                ('OutputReportByteLength', c_ushort), ('FeatureReportByteLength', c_ushort),
+                ('Reserved', c_ushort * 17), ('NumberLinkCollectionNodes', c_ushort),
+                ('NumberInputButtonCaps', c_ushort), ('NumberInputValueCaps', c_ushort),
+                ('NumberInputDataIndices', c_ushort), ('NumberOutputButtonCaps', c_ushort),
+                ('NumberOutputValueCaps', c_ushort), ('NumberOutputDataIndices', c_ushort),
+                ('NumberFeatureButtonCaps', c_ushort), ('NumberFeatureValueCaps', c_ushort),
+                ('NumberFeatureDataIndices', c_ushort)]
+
+
+class _HIDP_VALUE_CAPS(Structure):
+    _fields_ = [('UsagePage', c_ushort), ('ReportID', c_ubyte), ('IsAlias', c_ubyte), ('BitField', c_ushort),
+                ('LinkCollection', c_ushort), ('LinkUsage', c_ushort), ('LinkUsagePage', c_ushort),
+                ('IsRange', c_ubyte), ('IsStringRange', c_ubyte), ('IsDesignatorRange', c_ubyte),
+                ('IsAbsolute', c_ubyte), ('HasNull', c_ubyte), ('Reserved', c_ubyte), ('BitSize', c_ushort),
+                ('ReportCount', c_ushort), ('Reserved2', c_ushort * 5), ('UnitsExp', c_ulong), ('Units', c_ulong),
+                ('LogicalMin', c_long), ('LogicalMax', c_long), ('PhysicalMin', c_long), ('PhysicalMax', c_long),
+                ('Usage', c_ushort), ('Reserved1', c_ushort), ('StringIndex', c_ushort), ('Reserved3', c_ushort),
+                ('DesignatorIndex', c_ushort), ('Reserved4', c_ushort), ('DataIndex', c_ushort),
+                ('Reserved5', c_ushort)]
+
+
+WM_INPUT = 0x00FF
+TOUCHPAD_CORNERS = ('top-left', 'top-right', 'bottom-left', 'bottom-right')
+
+
+class TouchpadTaps:
+    """Quick one-finger taps in a corner of the precision touchpad open an app (`touchpad_corners` in the
+    settings, e.g. {"top-left": "shell:AppsFolder\\<app id>"}). Windows sends the touchpad's raw finger data
+    (WM_INPUT) only while a finger is on the pad, so this costs nothing at rest. A tap: down and up within
+    0.3 s, moving under 3% of the pad, starting inside the corner zone (16% of the width, 20% of the height)."""
+
+    ZONE_X, ZONE_Y, MAX_T, MAX_MOVE = 0.16, 0.20, 0.30, 0.03
+
+    def __init__(self, dock):
+        self.d = dock
+        self.devs = {}
+        self.down = None          # (t, x, y) of the finger that came down, or None
+        self.multi = False        # another finger joined: not a tap
+        self.last_tap = None      # (t, corner) for double taps
+        self.ok = False
+        try:
+            self.hid = ctypes.WinDLL('hid')
+            self.hid.HidP_GetUsageValue.argtypes = [c_int, c_ushort, c_ushort, c_ushort, POINTER(c_ulong),
+                                                    c_void_p, c_void_p, c_ulong]
+            self.hid.HidP_GetUsages.argtypes = [c_int, c_ushort, c_ushort, POINTER(c_ushort), POINTER(c_ulong),
+                                                c_void_p, c_void_p, c_ulong]
+            user32.GetRawInputData.argtypes = [HANDLE, c_uint, c_void_p, POINTER(c_uint), c_uint]
+            user32.GetRawInputDeviceInfoW.argtypes = [HANDLE, c_uint, c_void_p, POINTER(c_uint)]
+            rid = _RAWINPUTDEVICE(0x0D, 0x05, 0x100, dock.hwnd)   # touch pad, RIDEV_INPUTSINK (in the background)
+            self.ok = bool(user32.RegisterRawInputDevices(byref(rid), 1, sizeof(rid)))
+        except Exception:
+            log('touchpad taps unavailable:', traceback.format_exc())
+
+    def _device(self, h):
+        dev = self.devs.get(h)
+        if dev is None:
+            n = c_uint()
+            user32.GetRawInputDeviceInfoW(h, 0x20000005, None, byref(n))        # RIDI_PREPARSEDDATA
+            pp = ctypes.create_string_buffer(max(1, n.value))
+            user32.GetRawInputDeviceInfoW(h, 0x20000005, pp, byref(n))
+            caps = _HIDP_CAPS()
+            self.hid.HidP_GetCaps(pp, byref(caps))
+            nv = c_ushort(caps.NumberInputValueCaps)
+            vc = (_HIDP_VALUE_CAPS * max(1, nv.value))()
+            self.hid.HidP_GetValueCaps(0, vc, byref(nv), pp)
+            xs = {c.LinkCollection: c.LogicalMax for c in vc[:nv.value] if c.UsagePage == 1 and c.Usage == 0x30}
+            ys = {c.LinkCollection: c.LogicalMax for c in vc[:nv.value] if c.UsagePage == 1 and c.Usage == 0x31}
+            dev = self.devs[h] = (pp, [(l, xs[l], ys[l]) for l in xs if l in ys])
+        return dev
+
+    def on_input(self, lp):
+        corners = self.d.cfg.get('touchpad_corners') or {}
+        if not corners:
+            return
+        try:
+            n = c_uint()
+            hs = sizeof(_RAWINPUTHEADER)
+            user32.GetRawInputData(lp, 0x10000003, None, byref(n), hs)               # RID_INPUT
+            buf = ctypes.create_string_buffer(n.value)
+            if user32.GetRawInputData(lp, 0x10000003, buf, byref(n), hs) != n.value:
+                return
+            hdr = _RAWINPUTHEADER.from_buffer(buf)
+            if hdr.dwType != 2:                                                      # RIM_TYPEHID
+                return
+            size = c_ulong.from_buffer(buf, hs).value
+            report = ctypes.addressof(buf) + hs + 8
+            pp, slots = self._device(hdr.hDevice)
+            fingers = []
+            for link, xmax, ymax in slots:
+                us, nu = (c_ushort * 16)(), c_ulong(16)
+                self.hid.HidP_GetUsages(0, 0x0D, link, us, byref(nu), pp, report, size)
+                if 0x42 in us[:nu.value]:                                            # tip switch: touching
+                    x, y = c_ulong(), c_ulong()
+                    self.hid.HidP_GetUsageValue(0, 1, link, 0x30, byref(x), pp, report, size)
+                    self.hid.HidP_GetUsageValue(0, 1, link, 0x31, byref(y), pp, report, size)
+                    fingers.append((x.value / float(max(1, xmax)), y.value / float(max(1, ymax))))
+            count = c_ulong()
+            if self.hid.HidP_GetUsageValue(0, 0x0D, 0, 0x54, byref(count), pp, report, size) == 0x00110000 \
+                    and count.value > 1:                                             # contact count
+                self.multi = True
+            self._track(fingers, corners)
+        except Exception:
+            if not getattr(self, '_err', False):
+                self._err = True
+                log('touchpad tap error:', traceback.format_exc())
+
+    def _track(self, fingers, corners):
+        now = time.time()
+        if fingers:
+            if self.down is None:
+                self.down, self.multi = (now, fingers[0][0], fingers[0][1]), False
+                self.cur = fingers[0]
+            else:
+                self.cur = fingers[0]
+            return
+        if self.down is None:
+            return
+        t0, x0, y0 = self.down
+        x1, y1 = getattr(self, 'cur', (x0, y0))
+        self.down = None
+        if self.multi or now - t0 > self.MAX_T or abs(x1 - x0) > self.MAX_MOVE or abs(y1 - y0) > self.MAX_MOVE:
+            return
+        corner = ('top' if y0 < self.ZONE_Y else 'bottom' if y0 > 1 - self.ZONE_Y else '') + '-' + \
+                 ('left' if x0 < self.ZONE_X else 'right' if x0 > 1 - self.ZONE_X else '')
+        target = corners.get(corner)
+        if not target:
+            return
+        if self.d.cfg.get('touchpad_double_tap'):
+            prev, self.last_tap = self.last_tap, (now, corner)
+            if not (prev and prev[1] == corner and now - prev[0] < 0.5):
+                return
+            self.last_tap = None
+        log('touchpad %s tap: opening %s' % (corner, target))
+        send_empty_input()        # lets the app that opens come to the front
+        shell_open(target)
+
 
 class SwitchOverlay:
     """Smooth hand-off when jumping to the last app: the new app is brought to the front at once, while a live

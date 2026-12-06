@@ -74,6 +74,21 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   its spot (for example, a maximized window), it slides away; push the mouse to the bottom edge to bring it back.
   It also moves out of the way for full-screen videos and games.
 
+## Touchpad corner taps
+
+A quick one-finger tap in a corner of the touchpad can open an app (it needs a precision touchpad, which most
+Windows laptops have). Set it in the settings file, for example:
+
+```json
+"touchpad_corners": { "top-left": "shell:AppsFolder\\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App" }
+```
+
+Corners: `top-left`, `top-right`, `bottom-left`, `bottom-right`. The value is anything Windows can open: an app ID
+as `shell:AppsFolder\<AppID>` (`Get-StartApps` in Windows PowerShell lists them), a program path or a website.
+Only a short, still tap inside the corner counts (a press longer than 0.3 s, a drag or two fingers don't), and the
+tap still clicks where the pointer is, as any touchpad tap does. Set `"touchpad_double_tap": true` to need two taps.
+It costs nothing while you aren't touching the touchpad.
+
 ## Jump to your last app (four-finger swipe)
 
 Press **Ctrl+Alt+Shift+L** and GlassDock switches straight to the last app you used, with a smooth fade.
