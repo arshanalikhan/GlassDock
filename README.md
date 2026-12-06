@@ -14,7 +14,7 @@ online.
 - **Data used on every network**, today, this month and since the first day on record, even networks you're not on.
 - **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times to open an app.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
-- Light: about 32 MB of memory and well under 1% of one CPU core.
+- Light: about 32 MB of memory and about 1% of one CPU core (see **Memory and battery**).
 
 ## Install on your laptop
 
@@ -81,7 +81,8 @@ Click them for the glass Quick Settings panel:
 - battery status and a settings button.
 
 Click outside the panel to close it. Scroll over the status icons to change the volume. Right-click them for network,
-sound and power settings, data usage, and the internet speed options. Hovering over them shows the network, the data
+sound and power settings, data usage, and the internet speed options. The Quick Settings panel also shows the data
+used today and since the first day on record, and today's use on the network you're on. Hovering over them shows the network, the data
 used, the volume and the battery.
 
 ### Internet speed
@@ -179,9 +180,23 @@ Each pin can be `{"name": ..., "aumid": ...}` (an app ID, as `Get-StartApps` in 
 
 ## Memory and battery
 
-About 32 MB of memory. Hidden, the dock uses about 0.5% of one CPU core; visible, about 1.5%, because the speed
-readout redraws once a second (it never redraws while hidden). Touchpad taps and data counting add nothing you can
-measure. The Windows taskbar it replaces uses more.
+Measured on a 14" laptop with every feature on (December 2026):
+
+| | GlassDock | For comparison |
+|---|---|---|
+| **Memory** (what Task Manager shows) | **about 32 MB** | Explorer, which runs the Windows taskbar, uses about 320 MB (the taskbar is only part of that) |
+| **CPU** | **about 1% of one core** (0.8–1.5%), a fraction of a percent of the whole processor | |
+| **Battery** | no measurable difference | |
+
+Why it's light:
+
+- It only does work when something changes: the clock, the speed readout once a second, or you using the dock.
+  It never redraws while it's hidden.
+- Touchpad corner taps cost nothing until you touch the touchpad.
+- The internet speed reads Windows' own traffic counters (under half a millisecond a second).
+- Data counting adds a few numbers each second and saves once a minute.
+- No browser engine, no background service, no downloads. Python itself is about 4 MB of that 32 MB; the rest is
+  icons, the glass and the dock's windows.
 
 ## Good to know
 
