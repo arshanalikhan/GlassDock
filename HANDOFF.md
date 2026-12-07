@@ -258,9 +258,12 @@ All of this was verified live on this machine.
     - The user's setup: top-left = [main Claude, `Desktop\iitm.lnk`, `Desktop\iitr.lnk`], bottom-left = WhatsApp,
       top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
       All three Claude copies share one app ID, so a single tap while iitm/iitr is in front minimizes that.
-16. **Data used per network** also shows in the Quick Settings panel (a row above the battery: all networks today
-    and since the first day on record, then the current network) and in the status icons' hover label. Totals
-    say "since 6 Oct", never "all time": Windows keeps only 59 days, so nothing older exists on the PC.
+16. **Data used per network** also shows in the Quick Settings panel and in the status icons' hover label. The
+    panel shows a small table (2026-12-07, user request): columns Today / This month / Last 30 days (today plus the
+    29 days before), rows All networks and the current network. One line of text didn't fit the panel's width, so
+    it's a table with right-aligned columns; the panel is 410 px tall (x scale) to fit it. `DataUsage.summary()`
+    rows are (network, today, month, since-first-day, last 30 days). Hover and the per-network menu still say
+    "since 6 Oct", never "all time": Windows keeps only 59 days, so nothing older exists on the PC.
 17. **Demo mode for screenshots:** `GLASSDOCK_DEMO=1` shows generic network names ("Home Wi-Fi", …) via
     `shown_net`. `dev\backdrop.py` puts a plain gradient window over the screen, just under the dock, so no desktop
     icons, files or windows show behind the glass. For README screenshots without personal details.
@@ -475,6 +478,9 @@ Gotchas:
   - README rewritten with every feature, an overview and a measured Memory and battery table: 32.5 MB (Task
     Manager), about 1% of one core (0.8–1.4% hidden over three 20 s windows), Python itself about 4 MB; Explorer
     (which hosts the Windows taskbar) about 320 MB.
+- **2026-12-07:**
+  - Quick Settings data row became a table: today, this month, last 30 days (decision 16). The user confirmed it
+    fits.
   - Demo mode and backdrop for README screenshots (decision 17). The first capture run was stopped by the user
     partway: dock.png, quick_settings.png and data_menu.png were taken (in %TEMP%\gd-shots, not yet checked or
     committed); the user's corner settings were restored from the backup and the dock restarted normally.
