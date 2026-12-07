@@ -8,17 +8,17 @@ online.
 
 ![GlassDock: apps, live internet speed, Wi-Fi, volume, battery and the clock](docs/dock.png)
 
-**Videos** (click a picture to play it)
+**Videos** (click a picture to download and play it, about 6 MB each)
 
 <table>
   <tr>
     <td align="center">
-      <a href="docs/glassdock-launch.mp4"><img src="docs/glassdock-launch.jpg" alt="GlassDock launch video, landscape" width="480"></a><br>
-      ▶ <a href="docs/glassdock-launch.mp4">Every feature, narrated</a> (56 s, landscape)
+      <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-launch.mp4"><img src="docs/glassdock-launch.jpg" alt="GlassDock launch video, landscape" width="480"></a><br>
+      ▶ <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-launch.mp4">Every feature, narrated</a> (56 s, landscape)
     </td>
     <td align="center">
-      <a href="docs/glassdock-reel.mp4"><img src="docs/glassdock-reel.jpg" alt="GlassDock reel, vertical" width="200"></a><br>
-      ▶ <a href="docs/glassdock-reel.mp4">Reel</a> (60 s, vertical)
+      <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-reel.mp4"><img src="docs/glassdock-reel.jpg" alt="GlassDock reel, vertical" width="200"></a><br>
+      ▶ <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-reel.mp4">Reel</a> (60 s, vertical)
     </td>
   </tr>
 </table>
