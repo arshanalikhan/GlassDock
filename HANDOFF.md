@@ -486,6 +486,10 @@ Gotchas:
     Their sources (HyperFrames projects) are in brag-output/, which is not committed. Versions with the Samsung
     Note9 film audio exist there for the user's personal use only and must never be committed or published.
     GitHub doesn't play a repo's MP4 in the README or file view, so the pictures link to the raw file (a download).
+  - Bluetooth tile in the Quick Settings panel (user report: it always showed off): it now reads the radio when
+    the panel opens (`bluetooth_on()`, BluetoothApis: radio listed and connectable, about 4 ms; no radio listed
+    falls back to the radio API) and a click switches it with Windows' radio API through `dev\bt_radio.ps1`
+    (`bluetooth_switch`, about 1 s, on a thread; the panel stays open). The user confirmed off and on work.
   - Demo mode and backdrop for README screenshots (decision 17). The first capture run was stopped by the user
     partway: dock.png, quick_settings.png and data_menu.png were taken (in %TEMP%\gd-shots, not yet checked or
     committed); the user's corner settings were restored from the backup and the dock restarted normally.
@@ -495,6 +499,5 @@ Gotchas:
 - A dock on other monitors.
 - Optional icon badges for apps that expose counts in their window titles.
 - A settings window, instead of menus plus the JSON file.
-- Real Wi-Fi and Bluetooth on/off toggles in the Quick Settings panel. Wi-Fi radio via `WlanSetInterface`
-  (radio state) is untested: switching Wi-Fi off during a remote session cuts the connection. Bluetooth would need
-  the WinRT `Windows.Devices.Radios` API.
+- A real Wi-Fi on/off toggle in the Quick Settings panel (Bluetooth's is done, 2026-12-07). `dev\bt_radio.ps1`
+  could do Wi-Fi too (radio Kind 'WiFi'), but switching Wi-Fi off during a remote session cuts the connection.
