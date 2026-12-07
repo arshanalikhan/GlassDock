@@ -2174,6 +2174,49 @@ class DataUsage:
         return sorted(rows, key=lambda r: (-r[2], -r[3]))
 
 
+class _BT_FIND_RADIO_PARAMS(Structure):
+    _fields_ = [('dwSize', DWORD)]
+
+
+def bluetooth_on():
+    """True if the Bluetooth radio is on, False if it's off, None if this PC has no Bluetooth. Asks Windows'
+    Bluetooth API (instant): an off radio either isn't listed or doesn't accept connections."""
+    try:
+        bt = ctypes.WinDLL('BluetoothApis')
+    except OSError:
+        return None
+    bt.BluetoothFindFirstRadio.restype = HANDLE
+    bt.BluetoothFindFirstRadio.argtypes = [c_void_p, POINTER(HANDLE)]
+    bt.BluetoothIsConnectable.argtypes = [HANDLE]
+    bt.BluetoothFindRadioClose.argtypes = [HANDLE]
+    p = _BT_FIND_RADIO_PARAMS(sizeof(_BT_FIND_RADIO_PARAMS))
+    radio = HANDLE()
+    find = bt.BluetoothFindFirstRadio(byref(p), byref(radio))
+    if not find:
+        # no radio listed: either no Bluetooth at all, or it's switched off (then Windows' radio list still has it)
+        return False if bluetooth_switch('state') in ('off', 'disabled') else None
+    try:
+        return bool(bt.BluetoothIsConnectable(radio))
+    finally:
+        CloseHandle(radio)
+        bt.BluetoothFindRadioClose(find)
+
+
+def bluetooth_switch(want):
+    """Turn the Bluetooth radio 'on' or 'off' (or just read its 'state') with Windows' radio API, through
+    dev\\bt_radio.ps1, like Windows' own Bluetooth tile. Returns the state after ('on', 'off', ...), or None.
+    Takes about a second, so call it off the UI thread."""
+    script = os.path.join(os.path.dirname(SCRIPT), 'dev', 'bt_radio.ps1')
+    try:
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, want],
+                             capture_output=True, text=True, timeout=30,
+                             creationflags=0x08000000).stdout   # CREATE_NO_WINDOW
+        return out.strip().splitlines()[-1] if out.strip() else None
+    except Exception as e:
+        log('bluetooth %s failed:' % want, e)
+        return None
+
+
 def format_speed(bytes_per_s, bits=False):
     """'0 KB/s', '4.2 KB/s', '56 KB/s', '1.2 MB/s', '24 MB/s' (or Kbps / Mbps with bits). It never shows more than
     three digits, so the text keeps about the same width as the numbers change."""
@@ -5034,6 +5077,8 @@ class QuickPanel:
         self.tracking = False
         self.bright = None
         self.last_bright_send = 0.0
+        self.bt = None              # Bluetooth radio: True on, False off, None no Bluetooth (read when shown)
+        self.bt_busy = False        # a switch is running
         self.x = self.y = self.w = self.h = 0
 
     # ---------------------------------------------------------------- show / hide
@@ -5047,6 +5092,8 @@ class QuickPanel:
         d.sys.poll_volume()
         d.sys.poll_battery()
         d.sys.poll_network()
+        if not self.bt_busy:
+            self.bt = bluetooth_on()
         if self.bright is None:
             self.bright = BrightnessHelper(self.hwnd)
         self.layout()
@@ -5139,7 +5186,8 @@ class QuickPanel:
         tile_hover = 0x30FFFFFF if not t.light else 0x22000000
         for key, glyph, label, _ in self.TILES:
             x, y, w, h = self.regions['tile:' + key]
-            on = (key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
+            on = ((key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
+                  or (key == 'bt' and bool(self.bt)))
             if key == 'wifi':
                 label = shown_net(si.ssid) if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
             bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
@@ -5233,6 +5281,22 @@ class QuickPanel:
         elif name == 'gear':
             self.hide()
             shell_open('ms-settings:')
+        elif name == 'tile:bt' and self.bt is not None:
+            # switch the radio, like Windows' own tile; the panel stays open and shows the new state
+            if self.bt_busy:
+                return
+            want = 'off' if self.bt else 'on'
+            self.bt, self.bt_busy = (want == 'on'), True
+            self.render()
+
+            def switch():
+                got = bluetooth_switch(want)
+                if got not in ('on', 'off'):
+                    log('bluetooth: asked for %s, Windows says %s' % (want, got))
+                self.bt = (got == 'on') if got in ('on', 'off') else bluetooth_on()
+                self.bt_busy = False
+                PostMessageW(self.hwnd, WM_APP_PANEL, 0, 0)
+            threading.Thread(target=switch, daemon=True).start()
         elif name and name.startswith('tile:'):
             key = name[5:]
             target = next(t[3] for t in self.TILES if t[0] == key)
