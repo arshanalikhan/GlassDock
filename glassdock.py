@@ -5040,7 +5040,7 @@ class QuickPanel:
     def show(self, item):
         d, s, m = self.d, self.d.scale, self.d.mon
         self.item = item
-        self.w, self.h = int(352 * s), int(386 * s)
+        self.w, self.h = int(352 * s), int(410 * s)
         cx = d.win_x + d.side_pad + item.x + item.w / 2.0
         self.x = int(max(m.left + 8 * s, min(m.right - self.w - 8 * s, cx - self.w / 2.0)))
         self.y = int(m.bottom - d.margin_px - d.body_h - 12 * s - self.h)
@@ -5104,7 +5104,7 @@ class QuickPanel:
             self.regions['icon:' + name] = (pad, y, 32 * s, 36 * s)
             self.regions['track:' + name] = (pad + 42 * s, y, W - 2 * pad - 42 * s - 50 * s, 36 * s)
         self.data_y = ys + 46 * s + 36 * s + 12 * s
-        self.footer_y = self.data_y + 56 * s
+        self.footer_y = self.data_y + 80 * s     # the data table: headings, all networks, the network you're on
         self.regions['gear'] = (W - pad - 36 * s, self.footer_y + 8 * s, 36 * s, 32 * s)
 
     def hit(self, x, y):
@@ -5173,19 +5173,26 @@ class QuickPanel:
         # data used: all networks today, this month and the last 30 days, then the network you're on
         dy = self.data_y
         c.line(0, dy - 4 * s, self.w, dy - 4 * s, 0x26FFFFFF if not t.light else 0x1A000000, 1.0)
-        c.text('', font('icon', 16 * s), t.text, 16 * s, dy + 4 * s, 28 * s, 26 * s)     # globe
+        c.text('', font('icon', 16 * s), t.text, 16 * s, dy + 21 * s, 28 * s, 26 * s)    # globe
         rows_u = d.usage.summary()
         if rows_u:
-            c.text('Data today %s  ·  this month %s  ·  last 30 days %s' % (
-                format_bytes(sum(r[1] for r in rows_u)), format_bytes(sum(r[2] for r in rows_u)),
-                format_bytes(sum(r[4] for r in rows_u))),
-                font('ui', 12.5 * s), t.text, 48 * s, dy + 4 * s, self.w - 60 * s, 26 * s, 0, 1, clip=True)
+            # a small table, so every number fits: Today | This month | Last 30 days
+            x0, right = 48 * s, self.w - 16 * s
+            label_w = 88 * s
+            col_w = (right - x0 - label_w) / 3.0
+            cols = [x0 + label_w + i * col_w for i in range(3)]
+            for cx, head in zip(cols, ('Today', 'This month', 'Last 30 days')):
+                c.text(head, font('ui', 10 * s), t.dim, cx - 8 * s, dy + 2 * s, col_w + 8 * s, 18 * s, 2, 1)
             net = si.ssid or getattr(si, 'net_name', '')
             cur = next((r for r in rows_u if r[0] == net), None)
+            lines = [('All networks', [sum(r[i] for r in rows_u) for i in (1, 2, 4)], font('ui', 12.5 * s), t.text)]
             if cur:
-                c.text('%s: today %s  ·  this month %s  ·  last 30 days %s' % (
-                    shown_net(net), format_bytes(cur[1]), format_bytes(cur[2]), format_bytes(cur[4])),
-                       font('ui', 11 * s), t.text2, 48 * s, dy + 28 * s, self.w - 60 * s, 20 * s, 0, 1, clip=True)
+                lines.append((shown_net(net), [cur[1], cur[2], cur[4]], font('ui', 11.5 * s), t.text2))
+            for k, (label, vals, f, col) in enumerate(lines):
+                ry = dy + 22 * s + k * 26 * s
+                c.text(label, f, col, x0, ry, label_w - 6 * s, 24 * s, 0, 1, clip=True)
+                for cx, v in zip(cols, vals):
+                    c.text(format_bytes(v), f, col, cx, ry, col_w, 24 * s, 2, 1)
         else:
             c.text('Data used: nothing counted yet', font('ui', 12.5 * s), t.text2, 48 * s, dy + 4 * s,
                    self.w - 60 * s, 26 * s, 0, 1)
