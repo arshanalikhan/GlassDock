@@ -8,6 +8,24 @@ online.
 
 ![GlassDock: apps, live internet speed, Wi-Fi, volume, battery and the clock](docs/dock.png)
 
+**Videos** (click a picture to play it)
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/glassdock-launch.mp4"><img src="docs/glassdock-launch.jpg" alt="GlassDock launch video, landscape" width="480"></a><br>
+      ▶ <a href="docs/glassdock-launch.mp4">Every feature, narrated</a> (56 s, landscape)
+    </td>
+    <td align="center">
+      <a href="docs/glassdock-reel.mp4"><img src="docs/glassdock-reel.jpg" alt="GlassDock reel, vertical" width="200"></a><br>
+      ▶ <a href="docs/glassdock-reel.mp4">Reel</a> (60 s, vertical)
+    </td>
+  </tr>
+</table>
+
+<sub>Music in both videos: "Epic Trailer" by Rafael Krux, licensed under
+<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Narration: Kokoro text-to-speech.</sub>
+
 **At a glance**
 
 - A Mac-like glass dock with your pinned and running apps, live window previews and magnifying icons.
@@ -82,11 +100,11 @@ Click them for the glass Quick Settings panel:
 - tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page),
   plus **More**, which opens Windows' full panel;
 - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
+- data used **today**, **this month** and in the **last 30 days**, for all networks and for the network you're on;
 - battery status and a settings button.
 
 Click outside the panel to close it. Scroll over the status icons to change the volume. Right-click them for network,
-sound and power settings, data usage, and the internet speed options. The Quick Settings panel also shows the data
-used today, this month and in the last 30 days, for all networks and for the network you're on. Hovering over them shows the network, the data
+sound and power settings, data usage, and the internet speed options. Hovering over them shows the network, the data
 used, the volume and the battery.
 
 <br clear="right">
