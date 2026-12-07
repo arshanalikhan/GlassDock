@@ -13,7 +13,7 @@ online.
 - A Mac-like glass dock with your pinned and running apps, live window previews and magnifying icons.
 - Start, Search, hidden tray icons, Wi-Fi, volume, battery and the clock, with its own glass Quick Settings panel.
 - **Live internet speed** (↓ download, ↑ upload) next to the Wi-Fi icon, which Windows doesn't have.
-- **Data used on every network**, today, this month and since the first day on record, even networks you're not on.
+- **Data used on every network**, today, this month, the last 30 days and since the first day on record, even networks you're not on.
 - **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times to open an app.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
 - Light: about 32 MB of memory and about 1% of one CPU core (see **Memory and battery**).
@@ -86,7 +86,7 @@ Click them for the glass Quick Settings panel:
 
 Click outside the panel to close it. Scroll over the status icons to change the volume. Right-click them for network,
 sound and power settings, data usage, and the internet speed options. The Quick Settings panel also shows the data
-used today and since the first day on record, and today's use on the network you're on. Hovering over them shows the network, the data
+used today, this month and in the last 30 days, for all networks and for the network you're on. Hovering over them shows the network, the data
 used, the volume and the battery.
 
 <br clear="right">

@@ -2160,14 +2160,17 @@ class DataUsage:
         return '%d %s' % (t.tm_mday, time.strftime('%b', t))
 
     def summary(self):
-        """[(network, today, this month, all time)] in bytes (down + up), most used this month first."""
+        """[(network, today, this month, all time, last 30 days)] in bytes (down + up), most used this month first.
+        The last 30 days are today and the 29 days before it."""
         today, month = time.strftime('%Y-%m-%d'), time.strftime('%Y-%m')
+        first30 = time.strftime('%Y-%m-%d', time.localtime(time.time() - 29 * 86400))
         rows = []
         with self.lock:
             data = {k: dict(v) for k, v in self.data.items()}
         for net, days in data.items():
             tot = lambda keep: sum(d + u for k, (d, u) in days.items() if keep(k))
-            rows.append((net, tot(lambda k: k == today), tot(lambda k: k.startswith(month)), tot(lambda k: True)))
+            rows.append((net, tot(lambda k: k == today), tot(lambda k: k.startswith(month)), tot(lambda k: True),
+                         tot(lambda k: k >= first30)))
         return sorted(rows, key=lambda r: (-r[2], -r[3]))
 
 
@@ -3358,7 +3361,7 @@ class Dock:
             du.add('(Windows keeps only the last 59 days; older use isn’t recorded anywhere)', None,
                    enabled=False)
             du.sep()
-        for net, today, month, total in rows:
+        for net, today, month, total, _last30 in rows:
             du.add('%s:  today %s  ·  this month %s  ·  since %s: %s'
                    % (shown_net(net), format_bytes(today), format_bytes(month), since, format_bytes(total)),
                    lambda: None)
@@ -5167,19 +5170,21 @@ class QuickPanel:
             c.fill_ellipse(kx - 9 * s, cy - 9 * s, 18 * s, 18 * s, 0xFFFFFFFF if not t.light else 0xFFFAFAFA)
             c.fill_ellipse(kx - 5 * s, cy - 5 * s, 10 * s, 10 * s, t.accent)
             c.text('%d' % round(val * 100), font('ui', 12.5 * s), t.text, tx + tw + 8 * s, ty, 44 * s, th, 2, 1)
-        # data used: all networks today and since the first day on record, then the network you're on
+        # data used: all networks today, this month and the last 30 days, then the network you're on
         dy = self.data_y
         c.line(0, dy - 4 * s, self.w, dy - 4 * s, 0x26FFFFFF if not t.light else 0x1A000000, 1.0)
         c.text('', font('icon', 16 * s), t.text, 16 * s, dy + 4 * s, 28 * s, 26 * s)     # globe
         rows_u = d.usage.summary()
         if rows_u:
-            c.text('Data today %s  ·  since %s: %s' % (
-                format_bytes(sum(r[1] for r in rows_u)), d.usage.since(), format_bytes(sum(r[3] for r in rows_u))),
+            c.text('Data today %s  ·  this month %s  ·  last 30 days %s' % (
+                format_bytes(sum(r[1] for r in rows_u)), format_bytes(sum(r[2] for r in rows_u)),
+                format_bytes(sum(r[4] for r in rows_u))),
                 font('ui', 12.5 * s), t.text, 48 * s, dy + 4 * s, self.w - 60 * s, 26 * s, 0, 1, clip=True)
             net = si.ssid or getattr(si, 'net_name', '')
             cur = next((r for r in rows_u if r[0] == net), None)
             if cur:
-                c.text('%s: today %s  ·  this month %s' % (shown_net(net), format_bytes(cur[1]), format_bytes(cur[2])),
+                c.text('%s: today %s  ·  this month %s  ·  last 30 days %s' % (
+                    shown_net(net), format_bytes(cur[1]), format_bytes(cur[2]), format_bytes(cur[4])),
                        font('ui', 11 * s), t.text2, 48 * s, dy + 28 * s, self.w - 60 * s, 20 * s, 0, 1, clip=True)
         else:
             c.text('Data used: nothing counted yet', font('ui', 12.5 * s), t.text2, 48 * s, dy + 4 * s,
