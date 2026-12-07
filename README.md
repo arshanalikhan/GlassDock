@@ -97,8 +97,9 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 
 Click them for the glass Quick Settings panel:
 
-- tiles for Wi-Fi, Bluetooth, Airplane mode, Energy saver and Night light (each opens its Windows settings page),
-  plus **More**, which opens Windows' full panel;
+- a **Bluetooth** tile that turns Bluetooth on and off (lit when it's on), like Windows' own;
+- tiles for Wi-Fi, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus
+  **More**, which opens Windows' full panel. Bluetooth settings are in the status icons' right-click menu;
 - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
 - data used **today**, **this month** and in the **last 30 days**, for all networks and for the network you're on;
 - battery status and a settings button.
