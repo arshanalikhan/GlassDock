@@ -481,6 +481,11 @@ Gotchas:
 - **2026-12-07:**
   - Quick Settings data row became a table: today, this month, last 30 days (decision 16). The user confirmed it
     fits.
+  - README: two videos in docs/ (glassdock-launch.mp4, 56 s landscape, narrated; glassdock-reel.mp4, 60 s vertical,
+    music only), both with "Epic Trailer" by Rafael Krux (CC BY 4.0), credited in the README and in each video.
+    Their sources (HyperFrames projects) are in brag-output/, which is not committed. Versions with the Samsung
+    Note9 film audio exist there for the user's personal use only and must never be committed or published.
+    GitHub doesn't play a repo's MP4 in the README or file view, so the pictures link to the raw file (a download).
   - Demo mode and backdrop for README screenshots (decision 17). The first capture run was stopped by the user
     partway: dock.png, quick_settings.png and data_menu.png were taken (in %TEMP%\gd-shots, not yet checked or
     committed); the user's corner settings were restored from the backup and the dock restarted normally.
