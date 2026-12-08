@@ -149,13 +149,16 @@ something different, and tapping again while that app is in front minimizes it, 
 - **The app in front**: the app you were using when you opened the menu;
 - **Show desktop** (tap again to bring your windows back);
 - **File Explorer**;
-- **Nothing**.
+- **Nothing**;
+- **Choose a program or shortcut…**: pick any program, shortcut or file in Windows' Open dialog. A shortcut stays a
+  shortcut, so its own settings (for example, which browser or app profile it opens) still apply.
 
 Each entry shows what's set now.
 
 ![Setting a touchpad corner from the dock's menu](docs/corners_menu.png)
 
-**Anything else** (any app, shortcut, program or website) goes in the settings file (**Edit settings file…**):
+**Websites, or apps you'd rather name by ID,** go in the settings file (**Websites and other targets: edit settings
+file…** at the bottom of the same menu):
 
 ```json
 "touchpad_corners": {
