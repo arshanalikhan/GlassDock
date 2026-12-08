@@ -51,7 +51,7 @@ online.
 3. **Start it.** Double-click **Start GlassDock.pyw**. The Windows taskbar hides and the dock appears.
    If double-clicking opens the file in an editor instead, open a terminal in the folder and run
    `pythonw glassdock.py`.
-4. **Make it start automatically:** right-click an empty part of the dock and choose **Start with Windows**.
+4. **Make it start automatically:** click the **gear** at the right end of the dock and choose **Start with Windows**.
 5. **Set up your apps:** on first run, the dock pins File Explorer, Edge, Chrome and your old taskbar's pins.
    To pin anything else, open the app, right-click its icon on the dock and choose **Pin to dock**.
 
@@ -87,6 +87,8 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 - **^** shows the hidden tray icons, in a popup above the dock.
 - **Internet speed**, **Wi-Fi, volume and battery**: see below.
 - **Clock**: click for the calendar and notifications, at the right edge above the dock.
+- **Gear** (GlassDock settings): click for the dock's menu, with every setting. Right-clicking an empty part of the
+  dock, or the Search button, opens the same menu. Hide the gear under **Buttons**.
 - **Auto-hide**: the dock stays visible over the desktop and smaller windows. When the window you're using reaches into
   its spot (for example, a maximized window), it slides away; push the mouse to the bottom edge to bring it back.
   It also moves out of the way for full-screen videos and games.
@@ -143,7 +145,7 @@ The dock adds up what you download and upload on each Wi-Fi network (by name) an
 Tap a corner of the touchpad to open an app. One, two or three quick taps on the same corner can each open
 something different, and tapping again while that app is in front minimizes it, so you're back where you were.
 
-**Set it up from the dock:** right-click an empty part of the dock → **Touchpad corners** → a corner →
+**Set it up from the dock:** click the **gear** at the right end of the dock → **Touchpad corners** → a corner →
 **One tap / Two taps / Three taps** → one of:
 
 - **The app in front**: the app you were using when you opened the menu;
@@ -201,7 +203,7 @@ change `last_app_hotkey` in the settings file. To turn off the fade, set `switch
 
 ## Options
 
-Right-click an empty part of the dock: icon size, dark or light glass, frosted glass, corner roundness (subtle,
+Click the **gear** (or right-click an empty part of the dock): icon size, dark or light glass, frosted glass, corner roundness (subtle,
 rounded, Mac-like or pill), magnification, app names, window previews, auto-hide, keeping maximized windows above the
 dock, touchpad corners, which buttons to show (Search, Task View, battery percentage, date, internet speed and its
 units), and start with Windows.

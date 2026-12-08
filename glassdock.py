@@ -1359,6 +1359,7 @@ DEFAULTS = {
     'show_taskview': False,
     'show_battery_percent': True,
     'show_date': True,
+    'show_settings_button': True,   # a gear at the right end that opens the dock's menu
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
     'touchpad_corners': {},   # e.g. {"top-left": "shell:AppsFolder\\<app id>"}: a quick tap there opens it
     'touchpad_double_tap': False,
@@ -2905,6 +2906,8 @@ class Dock:
         tw, _ = measure(si.time_s, font('ui', 12.5 * s))
         dw, _ = measure(si.date_s, font('ui', 11.5 * s)) if cfg.get('show_date', True) else (0, 0)
         add('clock', max(tw, dw) + 22 * s)
+        if cfg.get('show_settings_button', True):
+            add('settings', 26 * s)
         self.items = items
         self.body_w = x + pad
         self.status_sig = self.status_signature()
@@ -3299,6 +3302,8 @@ class Dock:
             self.click_app(it.group)
         elif k == 'tray':
             self.open_tray()
+        elif k == 'settings':
+            self.popup(self.dock_menu())
         elif k == 'status':
             if self.panel.visible:
                 self.panel.hide()
@@ -3659,6 +3664,9 @@ class Dock:
         btn.add('Internet speed in Mbps (bits)', lambda: self.toggle('speed_bits'), checked=c.get('speed_bits'),
                 enabled=c.get('show_speed', True))
         btn.add('Date under the time', lambda: self.toggle('show_date'), checked=c.get('show_date'))
+        btn.add('Settings button (the gear)',
+                lambda: self.set_opt('show_settings_button', not c.get('show_settings_button', True)),
+                checked=c.get('show_settings_button', True))
         m.add('Magnify icons on hover', lambda: self.toggle('magnify'), checked=c.get('magnify'))
         m.add('Show app names on hover', lambda: self.toggle('labels'), checked=c.get('labels'))
         m.add('Window previews on hover', lambda: self.toggle('previews'), checked=c.get('previews'))
@@ -3919,6 +3927,8 @@ class Dock:
                 c.fill_rrect(cx - w / 2.0, iy - 1.5 * s, w, 3 * s, 1.5 * s, col)
         elif k == 'tray':
             c.text('\uE70E', font('icon', 12 * s), t.text2, x0, cy - 12 * s, it.w, 24 * s)
+        elif k == 'settings':
+            c.text('\uE713', font('icon', 14 * s), t.text2, x0, cy - 12 * s, it.w, 24 * s)   # gear
         elif k == 'status':
             self.draw_status(c, it, x0, cy)
         elif k == 'clock':
@@ -3978,6 +3988,8 @@ class Dock:
             return 'Task View'
         if k == 'tray':
             return 'Show hidden icons'
+        if k == 'settings':
+            return 'GlassDock settings'
         if k == 'clock':
             return si.long_date
         if k == 'status':
