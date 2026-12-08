@@ -289,6 +289,10 @@ All of this was verified live on this machine.
 - No unread badges (for example WhatsApp's count), progress bars or jump lists. Those reach only Explorer's taskbar.
 - Tray icons are only reachable through ^ (it briefly shows the real taskbar).
 - The dock appears on the main screen only.
+- A window that set itself "always on top" (WS_EX_TOPMOST) covers whatever the dock brings forward: the app does
+  become active, but stays hidden behind it. Seen 2026-12-08 with the Claude desktop app's main window ("LinkedIn
+  won't open"); clearing that flag (SetWindowPos HWND_NOTOPMOST) fixed it. GlassDock only makes its own windows
+  topmost. To diagnose clicks, start the dock with GLASSDOCK_DEBUG=1: the log shows each press, release and decision.
 - Windows that the old restore bug already un-maximized (Edge, at the time of writing) remember their normal size
   until they're maximized once.
 
