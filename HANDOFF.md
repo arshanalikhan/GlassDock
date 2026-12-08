@@ -259,6 +259,15 @@ All of this was verified live on this machine.
       submenu: Windows' Open dialog (`pick_file`, comdlg32 `GetOpenFileNameW` with OFN_NODEREFERENCELINKS, so a
       .lnk is stored as the .lnk, keeping its arguments such as a Claude profile). A file set earlier shows ticked
       by name. Only websites still need the settings file.
+    - **An app** (2026-12-08, user request: the file dialog can't reach Store apps): every Start menu app by first
+      letter (`apps_menu`). The list comes from `Get-StartApps` (`list_start_apps`, ~0.5–0.8 s, ~140 apps) on a
+      thread at start-up and again when the corners menu opens if over a minute old; targets are
+      `shell:AppsFolder\<AppID>`; `describe_target` names them from that list.
+    - The Open dialog opens behind your windows by default (the dock never takes focus), so `pick_file` centres it
+      and brings it forward; the dock's own windows are never listed as apps (`MY_PID` in `is_task_window`).
+    - Restart bug found here: a dock inside the Open dialog's message loop lost its window on WM_CLOSE but kept
+      running, so a restart left two docks stacked and the stuck one took every click ("no app opens").
+      `stop_running` now waits for the old process (5 s) and ends it if needed. Tested with the dialog open.
     - The user's setup: top-left = [main Claude, `Desktop\iitm.lnk`, `Desktop\iitr.lnk`], bottom-left = WhatsApp,
       top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
       All three Claude copies share one app ID, so a single tap while iitm/iitr is in front minimizes that.
