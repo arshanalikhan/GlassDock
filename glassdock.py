@@ -5522,11 +5522,24 @@ def stop_running(handover):
     h = FindWindowW(CLS_MAIN, None)
     if not h:
         return False
+    pid = window_pid(h)
     PostMessageW(h, WM_APP_HANDOVER if handover else WM_CLOSE, 0, 0)
     for _ in range(100):
         time.sleep(0.05)
         if not FindWindowW(CLS_MAIN, None):
-            break
+            return True
+    # Still there after 5 s: it's stuck (for example inside a dialog's own message loop) and two docks would end
+    # up stacked, the stuck one on top taking every click. End that process.
+    if pid and pid != MY_PID:
+        hp = kernel32.OpenProcess(0x0001, False, pid)   # PROCESS_TERMINATE
+        if hp:
+            kernel32.TerminateProcess(hp, 1)
+            CloseHandle(hp)
+            log('the running dock (pid %d) did not quit in 5 s; ended it' % pid)
+        for _ in range(40):
+            time.sleep(0.05)
+            if not FindWindowW(CLS_MAIN, None):
+                break
     return True
 
 
