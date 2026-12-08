@@ -293,6 +293,12 @@ All of this was verified live on this machine.
   become active, but stays hidden behind it. Seen 2026-12-08 with the Claude desktop app's main window ("LinkedIn
   won't open"); clearing that flag (SetWindowPos HWND_NOTOPMOST) fixed it. GlassDock only makes its own windows
   topmost. To diagnose clicks, start the dock with GLASSDOCK_DEBUG=1: the log shows each press, release and decision.
+  It kept happening, sometimes, with different apps (Edge, File Explorer, Claude), and couldn't be reproduced on
+  demand (dock clicks, minimize, last-app fade all checked), so the dock now handles it: `fix_stuck_on_top` (on by
+  default) runs `clear_topmost_over` 0.35 s after each activate, turning off always-on-top on another app's window
+  that covers a third or more of the one brought forward (never GlassDock's own). Tested with a forced topmost
+  Explorer window over LinkedIn. It also logs "a window became always-on-top: ... ; in front: ..." whenever an app
+  window gains the flag, to find what sets it.
 - Windows that the old restore bug already un-maximized (Edge, at the time of writing) remember their normal size
   until they're maximized once.
 

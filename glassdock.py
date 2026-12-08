@@ -470,6 +470,7 @@ SWP_NOMOVE = 0x2
 SWP_NOACTIVATE = 0x10
 SWP_SHOWWINDOW = 0x40
 HWND_TOPMOST = HWND(-1)
+HWND_NOTOPMOST = HWND(-2)
 ULW_ALPHA = 2
 TME_LEAVE = 2
 SMTO_ABORTIFHUNG = 2
@@ -1360,6 +1361,7 @@ DEFAULTS = {
     'show_battery_percent': True,
     'show_date': True,
     'show_settings_button': True,   # a gear at the right end that opens the dock's menu
+    'fix_stuck_on_top': True,   # an app's window stuck always-on-top hides apps the dock opens: turn that off
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
     'touchpad_corners': {},   # e.g. {"top-left": "shell:AppsFolder\\<app id>"}: a quick tap there opens it
     'touchpad_double_tap': False,
@@ -2361,6 +2363,32 @@ def task_windows(own):
     return out
 
 
+def clear_topmost_over(hwnd, own):
+    """Another app's window that is stuck "always on top" hides whatever the dock brings forward: the app becomes
+    active but stays behind it. Turn that flag off on any such window covering hwnd (a third of either window or
+    more), put hwnd on top, and return the windows changed. GlassDock's own windows are never touched."""
+    if not IsWindow(hwnd) or IsIconic(hwnd):
+        return []
+    t = window_rect(hwnd)
+    me = window_pid(hwnd)
+    fixed = []
+    for h in task_windows(own):
+        if h == hwnd or IsIconic(h) or not GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST:
+            continue
+        if window_pid(h) in (me, MY_PID):
+            continue
+        r = window_rect(h)
+        ow = max(0, min(r.right, t.right) - max(r.left, t.left))
+        oh = max(0, min(r.bottom, t.bottom) - max(r.top, t.top))
+        small = min((r.right - r.left) * (r.bottom - r.top), (t.right - t.left) * (t.bottom - t.top))
+        if small > 0 and ow * oh >= small / 3.0:
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            fixed.append(h)
+    if fixed:
+        SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)   # to the top, not topmost
+    return fixed
+
+
 class WinInfo:
     __slots__ = ('hwnd', 'pid', 'exe', 'aumid', 'cls', 'key', 'complete', 'born')
 
@@ -3012,6 +3040,16 @@ class Dock:
             infos.append(wi)
         self._last_infos = infos
         self.flashing = {h: t for h, t in self.flashing.items() if h in alive}
+        top = {h for h in hwnds if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST}
+        prev_top = getattr(self, 'topmost_seen', None)
+        if prev_top is not None:
+            for h in top - prev_top:   # to find what sets it (apps "not opening" from the dock)
+                fg = GetForegroundWindow()
+                wi = self.wininfo.get(h)
+                log('a window became always-on-top: %s (%s); in front: %s' % (
+                    window_text(h)[:40], os.path.basename(wi.exe) if wi and wi.exe else '?',
+                    window_text(fg)[:40] if fg else None))
+        self.topmost_seen = top
         self.build_groups(infos, layout)
 
     def build_groups(self, infos, layout=True):
@@ -3267,6 +3305,14 @@ class Dock:
         self.last_fg = hwnd
         self.flashing.pop(hwnd, None)
         self.update_active()
+        if self.cfg.get('fix_stuck_on_top', True):
+            # a moment later, so a minimized window has come back to its real size first
+            def check(h=hwnd):
+                fixed = clear_topmost_over(h, self.own)
+                for f in fixed:
+                    log('activate: "%s" was always-on-top over "%s"; turned that off' % (window_text(f)[:40],
+                                                                                         window_text(h)[:40]))
+            threading.Timer(0.35, check).start()
 
     def click_app(self, g):
         wins = [h for h in g.windows if IsWindow(h)]
