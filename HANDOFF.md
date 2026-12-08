@@ -268,6 +268,9 @@ All of this was verified live on this machine.
     - Restart bug found here: a dock inside the Open dialog's message loop lost its window on WM_CLOSE but kept
       running, so a restart left two docks stacked and the stuck one took every click ("no app opens").
       `stop_running` now waits for the old process (5 s) and ends it if needed. Tested with the dialog open.
+  - **Gear button** (2026-12-08, user request: with many apps the dock had no empty space left to right-click for
+    its menu): item kind `settings` after the clock (`show_settings_button`, default on, switch under Buttons);
+    a click opens `dock_menu`. Right-click on Search or a divider still opens it too.
     - The user's setup: top-left = [main Claude, `Desktop\iitm.lnk`, `Desktop\iitr.lnk`], bottom-left = WhatsApp,
       top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
       All three Claude copies share one app ID, so a single tap while iitm/iitr is in front minimizes that.
