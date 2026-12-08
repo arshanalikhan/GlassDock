@@ -2174,6 +2174,40 @@ class DataUsage:
         return sorted(rows, key=lambda r: (-r[2], -r[3]))
 
 
+class _OPENFILENAMEW(Structure):
+    _fields_ = [('lStructSize', DWORD), ('hwndOwner', HWND), ('hInstance', c_void_p), ('lpstrFilter', c_void_p),
+                ('lpstrCustomFilter', c_void_p), ('nMaxCustFilter', DWORD), ('nFilterIndex', DWORD),
+                ('lpstrFile', c_void_p), ('nMaxFile', DWORD), ('lpstrFileTitle', c_void_p), ('nMaxFileTitle', DWORD),
+                ('lpstrInitialDir', c_void_p), ('lpstrTitle', c_void_p), ('Flags', DWORD), ('nFileOffset', wt.WORD),
+                ('nFileExtension', wt.WORD), ('lpstrDefExt', c_void_p), ('lCustData', c_void_p), ('lpfnHook', c_void_p),
+                ('lpTemplateName', c_void_p), ('pvReserved', c_void_p), ('dwReserved', DWORD), ('FlagsEx', DWORD)]
+
+
+def pick_file(title, start=None):
+    """Windows' standard Open dialog for one existing file; returns its path or None. A shortcut comes back as the
+    .lnk itself (not what it points to), so its own settings (arguments, profile, start folder) still apply."""
+    filt = ctypes.create_unicode_buffer('Programs and shortcuts\0*.lnk;*.exe;*.url;*.bat;*.cmd;*.appref-ms\0'
+                                        'All files\0*.*\0\0')
+    buf = ctypes.create_unicode_buffer(1024)
+    t = ctypes.create_unicode_buffer(title)
+    d = ctypes.create_unicode_buffer(start or os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop'))
+    ofn = _OPENFILENAMEW()
+    ofn.lStructSize = sizeof(ofn)
+    ofn.lpstrFilter = ctypes.addressof(filt)
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = ctypes.addressof(buf)
+    ofn.nMaxFile = len(buf)
+    ofn.lpstrInitialDir = ctypes.addressof(d)
+    ofn.lpstrTitle = ctypes.addressof(t)
+    # OFN_EXPLORER | OFN_NODEREFERENCELINKS | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+    ofn.Flags = 0x00080000 | 0x00100000 | 0x00001000 | 0x00000800 | 0x00000008
+    comdlg = ctypes.WinDLL('comdlg32')
+    comdlg.GetOpenFileNameW.argtypes = [POINTER(_OPENFILENAMEW)]
+    if not comdlg.GetOpenFileNameW(byref(ofn)):
+        return None
+    return buf.value or None
+
+
 class _BT_FIND_RADIO_PARAMS(Structure):
     _fields_ = [('dwSize', DWORD)]
 
@@ -3488,9 +3522,21 @@ class Dock:
                 tm.add('File Explorer', lambda c=corner, t=taps: self.set_corner(c, t, self.EXPLORER),
                        checked=cur == self.EXPLORER)
                 tm.add('Nothing', lambda c=corner, t=taps: self.set_corner(c, t, None), checked=not cur)
+                tm.sep()
+                if cur and cur not in (front, self.SHOW_DESKTOP, self.EXPLORER):
+                    tm.add(self.describe_target(cur), lambda: None, checked=True)   # set earlier: a file, an app...
+                tm.add('Choose a program or shortcut…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
         m.sep()
-        m.add('Other apps, shortcuts or websites: edit settings file…',
+        m.add('Websites and other targets: edit settings file…',
               lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
+
+    def choose_corner_file(self, corner, taps):
+        """Windows' Open dialog: pick any program, shortcut or file for a corner's one, two or three taps."""
+        path = pick_file('Choose what %s, %s opens' % (corner.replace('-', ' '),
+                                                       {1: 'one tap', 2: 'two taps', 3: 'three taps'}[taps]))
+        if path:
+            self.set_corner(corner, taps, path)
+            log('touchpad %s, %d tap(s): set to %s' % (corner, taps, path))
 
     def dock_menu(self):
         c = self.cfg

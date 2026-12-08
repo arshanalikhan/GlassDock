@@ -255,6 +255,10 @@ All of this was verified live on this machine.
       runs at once.
     - **Touchpad corners** menu (right-click the dock): corner → One/Two/Three taps → the app in front, Show
       desktop, File Explorer or Nothing (`corners_menu`, `set_corner`, `describe_target`).
+    - **Choose a program or shortcut…** (2026-12-08, user request: users shouldn't need Notepad) in each tap
+      submenu: Windows' Open dialog (`pick_file`, comdlg32 `GetOpenFileNameW` with OFN_NODEREFERENCELINKS, so a
+      .lnk is stored as the .lnk, keeping its arguments such as a Claude profile). A file set earlier shows ticked
+      by name. Only websites still need the settings file.
     - The user's setup: top-left = [main Claude, `Desktop\iitm.lnk`, `Desktop\iitr.lnk`], bottom-left = WhatsApp,
       top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
       All three Claude copies share one app ID, so a single tap while iitm/iitr is in front minimizes that.
