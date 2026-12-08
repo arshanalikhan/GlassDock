@@ -3270,6 +3270,8 @@ class Dock:
 
     def click_app(self, g):
         wins = [h for h in g.windows if IsWindow(h)]
+        dbg('click on %s: windows %s, foreground %s, last %s' % (g.name, [hex(h) for h in wins],
+                                                                hex(GetForegroundWindow() or 0), hex(self.last_fg or 0)))
         if not wins:
             self.launch(g)
             return
@@ -4138,6 +4140,7 @@ class Dock:
 
     def on_lbutton_down(self, x, y):
         it = self.hit(x, y)
+        dbg('press at %d,%d on %s' % (x, y, it.ident if it is not None else None))
         self.press = it
         self.press_xy = (x, y)
         self.pressing = it is not None
@@ -4163,6 +4166,8 @@ class Dock:
             self.give_back_focus()
         else:
             it = self.hit(x, y)
+            dbg('release at %d,%d on %s (pressed on %s)' % (x, y, it.ident if it is not None else None,
+                                                           was_press.ident if was_press is not None else None))
             if it is not None and it is was_press:
                 self.preview.hide()
                 if it.kind != 'status':
