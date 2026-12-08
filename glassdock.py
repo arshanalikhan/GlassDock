@@ -2183,6 +2183,31 @@ class _OPENFILENAMEW(Structure):
                 ('lpTemplateName', c_void_p), ('pvReserved', c_void_p), ('dwReserved', DWORD), ('FlagsEx', DWORD)]
 
 
+def list_start_apps():
+    """Every app in the Start menu's All apps list, Store apps included: [(name, app ID)] sorted by name.
+    Windows PowerShell's Get-StartApps (about half a second), so call it off the UI thread."""
+    try:
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
+                              '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress'],
+                             capture_output=True, timeout=60, creationflags=0x08000000).stdout   # CREATE_NO_WINDOW
+        rows = json.loads(out.decode('utf-8', 'replace').strip() or '[]')
+    except Exception as e:
+        log('could not list Start menu apps:', e)
+        return []
+    if isinstance(rows, dict):
+        rows = [rows]
+    seen, apps = set(), []
+    for r in rows:
+        name, aid = (r.get('Name') or '').strip(), (r.get('AppID') or '').strip()
+        if not name or not aid or name.lower() in seen or aid.lower().startswith(('http://', 'https://')):
+            continue
+        if re.search(r'\buninstall', name, re.I):
+            continue
+        seen.add(name.lower())
+        apps.append((name, aid))
+    return sorted(apps, key=lambda a: a[0].casefold())
+
+
 def pick_file(title, start=None):
     """Windows' standard Open dialog for one existing file; returns its path or None. A shortcut comes back as the
     .lnk itself (not what it points to), so its own settings (arguments, profile, start folder) still apply."""
@@ -2611,6 +2636,8 @@ class Dock:
         self.sys = SysInfo()
         self.usage = DataUsage()
         threading.Thread(target=self.usage.import_windows, name='usage-import', daemon=True).start()
+        self.start_apps, self.start_apps_t = [], 0.0   # [(name, app ID)] from the Start menu, for the corners menu
+        self.refresh_start_apps()
         self.taskbar = TaskbarControl(cfg)
         self.groups, self.group_list, self.run_order = {}, [], []
         self.wininfo = {}
@@ -3501,6 +3528,9 @@ class Dock:
             for g in self.group_list:
                 if aid in ((g.aumid or '').lower(), g.key.lower().split(':', 1)[-1]):
                     return g.name
+            for name, sid in self.start_apps:
+                if sid.lower() == aid:
+                    return name
             return 'File Explorer' if aid == 'microsoft.windows.explorer' else aid.split('!')[0].split('_')[0]
         return os.path.splitext(os.path.basename(target))[0] or target
 
@@ -3536,6 +3566,7 @@ class Dock:
         return (g.name, g.exe) if g.exe else (None, None)
 
     def corners_menu(self, m):
+        self.refresh_start_apps()
         name, front = self.front_app_target()
         for corner in TOUCHPAD_CORNERS:
             acts = self.corner_actions(corner)
@@ -3554,10 +3585,40 @@ class Dock:
                 tm.sep()
                 if cur and cur not in (front, self.SHOW_DESKTOP, self.EXPLORER):
                     tm.add(self.describe_target(cur), lambda: None, checked=True)   # set earlier: a file, an app...
-                tm.add('Choose a program or shortcut…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
+                self.apps_menu(tm.sub('An app'), corner, taps, cur)
+                tm.add('A program or shortcut file…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
         m.sep()
         m.add('Websites and other targets: edit settings file…',
               lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
+
+    def refresh_start_apps(self):
+        """Reload the Start menu's app list in the background (at start-up, and when the corners menu opens if the
+        list is over a minute old, so newly installed apps show up)."""
+        if time.time() - self.start_apps_t < 60:
+            return
+        self.start_apps_t = time.time()
+
+        def load():
+            apps = list_start_apps()
+            if apps:
+                self.start_apps = apps
+        threading.Thread(target=load, name='start-apps', daemon=True).start()
+
+    def apps_menu(self, m, corner, taps, cur):
+        """'An app' submenu: every Start menu app, grouped by first letter, like All apps in Start."""
+        if not self.start_apps:
+            m.add('Loading the app list…', lambda: None, enabled=False)
+            return
+        groups = {}
+        for name, aid in self.start_apps:
+            ch = name[0].upper()
+            groups.setdefault(ch if 'A' <= ch <= 'Z' else '#', []).append((name, aid))
+        for ch in sorted(groups, key=lambda k: (k != '#', k)):
+            sm = m.sub(ch)
+            for name, aid in groups[ch]:
+                target = 'shell:AppsFolder\\' + aid
+                sm.add(name.replace('&', '&&'), lambda c=corner, t=taps, v=target: self.set_corner(c, t, v),
+                       checked=bool(cur) and cur.lower() == target.lower())
 
     def choose_corner_file(self, corner, taps):
         """Windows' Open dialog: pick any program, shortcut or file for a corner's one, two or three taps."""
@@ -5523,23 +5584,21 @@ def stop_running(handover):
     if not h:
         return False
     pid = window_pid(h)
+    # wait for the process itself, not just its window: a dock inside a dialog's own message loop (the Open dialog)
+    # can lose its window and still run, keeping its other windows on screen
+    hp = OpenProcess(0x00100000 | 0x0001, False, pid) if pid and pid != MY_PID else None   # SYNCHRONIZE|TERMINATE
     PostMessageW(h, WM_APP_HANDOVER if handover else WM_CLOSE, 0, 0)
+    if hp:
+        if WaitForSingleObject(hp, 5000) != 0:   # not WAIT_OBJECT_0: still running after 5 s
+            kernel32.TerminateProcess(HANDLE(hp), 1)
+            WaitForSingleObject(hp, 2000)
+            log('the running dock (pid %d) did not quit in 5 s; ended it' % pid)
+        CloseHandle(hp)
+        return True
     for _ in range(100):
         time.sleep(0.05)
         if not FindWindowW(CLS_MAIN, None):
-            return True
-    # Still there after 5 s: it's stuck (for example inside a dialog's own message loop) and two docks would end
-    # up stacked, the stuck one on top taking every click. End that process.
-    if pid and pid != MY_PID:
-        hp = kernel32.OpenProcess(0x0001, False, pid)   # PROCESS_TERMINATE
-        if hp:
-            kernel32.TerminateProcess(hp, 1)
-            CloseHandle(hp)
-            log('the running dock (pid %d) did not quit in 5 s; ended it' % pid)
-        for _ in range(40):
-            time.sleep(0.05)
-            if not FindWindowW(CLS_MAIN, None):
-                break
+            break
     return True
 
 

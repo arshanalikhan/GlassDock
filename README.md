@@ -150,7 +150,8 @@ something different, and tapping again while that app is in front minimizes it, 
 - **Show desktop** (tap again to bring your windows back);
 - **File Explorer**;
 - **Nothing**;
-- **Choose a program or shortcut…**: pick any program, shortcut or file in Windows' Open dialog. A shortcut stays a
+- **An app** → a letter → any app from the Start menu's All apps list, Store apps included (WhatsApp, LinkedIn…);
+- **A program or shortcut file…**: pick any program, shortcut or file in Windows' Open dialog. A shortcut stays a
   shortcut, so its own settings (for example, which browser or app profile it opens) still apply.
 
 Each entry shows what's set now.
