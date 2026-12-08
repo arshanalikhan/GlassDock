@@ -2203,6 +2203,31 @@ def pick_file(title, start=None):
     ofn.Flags = 0x00080000 | 0x00100000 | 0x00001000 | 0x00000800 | 0x00000008
     comdlg = ctypes.WinDLL('comdlg32')
     comdlg.GetOpenFileNameW.argtypes = [POINTER(_OPENFILENAMEW)]
+
+    def bring_forward():
+        # The dock never takes focus, so Windows opens the dialog behind your windows, at the screen's corner.
+        # Centre it and bring it to the front as soon as it exists.
+        for _ in range(150):
+            h = FindWindowW('#32770', title)
+            if h and IsWindowVisible(h):
+                break
+            time.sleep(0.02)
+        else:
+            return
+        r = wt.RECT()
+        GetWindowRect(h, byref(r))
+        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)   # the main screen
+        SetWindowPos(h, None, max(0, (sw - (r.right - r.left)) // 2), max(0, (sh - (r.bottom - r.top)) // 2 - 40),
+                     0, 0, SWP_NOSIZE | 0x0004)   # SWP_NOZORDER
+        send_empty_input()
+        SetForegroundWindow(h)
+        if GetForegroundWindow() != h:
+            keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0)
+            SetForegroundWindow(h)
+            keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+        if GetForegroundWindow() != h:
+            SwitchToThisWindow(h, True)
+    threading.Thread(target=bring_forward, daemon=True).start()
     if not comdlg.GetOpenFileNameW(byref(ofn)):
         return None
     return buf.value or None
@@ -2271,6 +2296,8 @@ def format_speed(bytes_per_s, bits=False):
 #  Windows that belong on a taskbar
 # =============================================================================
 
+MY_PID = os.getpid()
+
 SKIP_CLASSES = {
     'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'NotifyIconOverflowWindow',
     'TopLevelWindowForOverflowXamlIsland', 'Windows.UI.Core.CoreWindow', 'XamlExplorerHostIslandWindow',
@@ -2281,6 +2308,8 @@ SKIP_CLASSES = {
 
 def is_task_window(hwnd, own):
     if hwnd in own or not IsWindowVisible(hwnd):
+        return False
+    if window_pid(hwnd) == MY_PID:   # the dock's own dialogs (the Open dialog, ...) aren't apps
         return False
     ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
     if not ex & WS_EX_APPWINDOW:
