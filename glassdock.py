@@ -549,6 +549,7 @@ T_REFOCUS = 14
 T_HOTKEY = 15
 T_TAPS = 16
 T_EDGE = 17                 # closes the brightness helper a while after the last bottom-edge swipe
+T_HOLD = 18                 # a finger held still in a touchpad corner
 FLASH_PULSE = 5.0   # seconds an orange "needs attention" mark pulses before it stays steady (and stops redrawing)
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
@@ -639,6 +640,61 @@ def close_window(hwnd):
     """Close a window the way its own X button does (SC_CLOSE); some apps ignore a bare WM_CLOSE from outside."""
     if not PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0):
         PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
+VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_MEDIA_PLAY_PAUSE = 0xB0, 0xB1, 0xB3
+LockWorkStation = fn(user32, 'LockWorkStation', BOOL)
+SetThreadExecutionState = fn(kernel32, 'SetThreadExecutionState', c_uint, c_uint)
+GetSystemTimes = fn(kernel32, 'GetSystemTimes', BOOL, POINTER(ctypes.c_ulonglong), POINTER(ctypes.c_ulonglong),
+                    POINTER(ctypes.c_ulonglong))
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
+
+
+class MEMORYSTATUSEX(Structure):
+    _fields_ = [('dwLength', DWORD), ('dwMemoryLoad', DWORD)] + \
+               [(n, ctypes.c_ulonglong) for n in ('ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile',
+                                                 'ullTotalVirtual', 'ullAvailVirtual', 'ullAvailExtendedVirtual')]
+
+
+GlobalMemoryStatusEx = fn(kernel32, 'GlobalMemoryStatusEx', BOOL, POINTER(MEMORYSTATUSEX))
+
+# Built-in actions a touchpad corner can run, besides opening something: (id, menu label)
+CORNER_ACTIONS = (('play-pause', 'Play / pause'), ('next-track', 'Next track'), ('previous-track', 'Previous track'),
+                  ('mute', 'Mute / unmute'), ('screenshot', 'Screenshot (snip)'), ('lock', 'Lock the PC'),
+                  ('clipboard', 'Clipboard history'), ('task-view', 'Task View'), ('last-app', 'Jump to the last app'),
+                  ('close-window', 'Close the window in front'))
+ACTION_PREFIX = 'glassdock:'
+
+
+def dark_mode_on():
+    """Windows' app mode is dark (Settings > Personalization > Colors)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+            return winreg.QueryValueEx(k, 'AppsUseLightTheme')[0] == 0
+    except OSError:
+        return False
+
+
+def set_dark_mode(dark):
+    """Switch Windows (apps and the system: taskbar, Start, the dock's 'Follow Windows' glass) to dark or light, as
+    Settings does: two registry values, then the broadcast that tells open apps to repaint. The broadcast waits on
+    every top-level window, so it runs on a thread."""
+    v = 0 if dark else 1
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize',
+                            0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, 'AppsUseLightTheme', 0, winreg.REG_DWORD, v)
+            winreg.SetValueEx(k, 'SystemUsesLightTheme', 0, winreg.REG_DWORD, v)
+    except OSError as e:
+        log('dark mode switch failed:', e)
+        return
+
+    def tell():
+        area = ctypes.create_unicode_buffer('ImmersiveColorSet')
+        res = ctypes.c_size_t()
+        SendMessageTimeoutW(0xFFFF, WM_SETTINGCHANGE, 0, ctypes.addressof(area), SMTO_ABORTIFHUNG, 200, byref(res))
+    threading.Thread(target=tell, daemon=True).start()
 
 
 LAST_LAUNCH = [0.0]     # when shell_open last started something
@@ -1367,6 +1423,10 @@ DEFAULTS = {
     'touchpad_corners': {},   # e.g. {"top-left": "shell:AppsFolder\\<app id>"}: a quick tap there opens it
     'touchpad_double_tap': False,
     'touchpad_edge_swipes': True,   # slide along the touchpad's top edge: volume; bottom edge: brightness
+    'touchpad_slide_speed': 'normal',   # slow | normal | fast
+    'touchpad_slide_reverse': False,    # true: sliding left turns volume and brightness up
+    'touchpad_holds': {},     # e.g. {"bottom-left": "glassdock:play-pause"}: press and hold a corner
+    'show_cpu_ram': True,     # CPU and memory use, left of the internet speed
     'speed_bits': False,      # false: KB/s, then MB/s from 1024 KB/s; true: Mbps
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
@@ -1820,6 +1880,11 @@ class SysInfo:
         self.down = self.up = 0.0                # bytes a second, over the last tick
         self.down_s = self.up_s = ''             # as shown on the dock
         self._if_bytes, self._if_t = None, 0.0   # each counted interface's (in, out) at the last reading
+        self.mic = None                          # microphone: True on, False muted, None if there's none
+        self.cpu = None                          # percent of all cores, over the last tick
+        self.ram = None                          # (percent in use, bytes in use, bytes in all)
+        self.cpu_s = self.ram_s = ''             # as shown on the dock
+        self._cpu_t = None                       # (idle, kernel + user) time at the last reading
 
     @staticmethod
     def _create(clsid, iid):
@@ -1833,7 +1898,24 @@ class SysInfo:
 
     def snapshot(self):
         return (self.net, self.ssid, self.signal, self.internet, self.volume, self.muted, self.battery,
-                self.time_s, self.date_s, self.down_s, self.up_s)
+                self.time_s, self.date_s, self.down_s, self.up_s, self.cpu_s, self.ram_s)
+
+    def poll_load(self):
+        """CPU use over the last tick (Windows' idle, kernel and user times for all cores; kernel time includes
+        idle) and memory in use, as Task Manager's Performance page counts them. Two cheap calls."""
+        i, k, u = ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong()
+        if GetSystemTimes(byref(i), byref(k), byref(u)):
+            cur = (i.value, k.value + u.value)
+            prev, self._cpu_t = self._cpu_t, cur
+            if prev and cur[1] > prev[1]:
+                total, idle = cur[1] - prev[1], cur[0] - prev[0]
+                self.cpu = max(0.0, min(100.0, 100.0 * (total - idle) / total))
+        ms = MEMORYSTATUSEX()
+        ms.dwLength = sizeof(ms)
+        if GlobalMemoryStatusEx(byref(ms)):
+            self.ram = (int(ms.dwMemoryLoad), ms.ullTotalPhys - ms.ullAvailPhys, ms.ullTotalPhys)
+        self.cpu_s = '%d%%' % round(self.cpu) if self.cpu is not None else '–'
+        self.ram_s = '%d%%' % self.ram[0] if self.ram else '–'
 
     def set_speed_options(self, on, bits):
         self.speed_on, self.bits = bool(on), bool(bits)
@@ -1918,13 +2000,14 @@ class SysInfo:
                 com_release(dev)
         self.volume, self.muted = vol, muted
 
-    def _with_endpoint(self, action):
-        """Run action(IAudioEndpointVolume) on the default speakers."""
+    def _with_endpoint(self, action, flow=0, role=0):
+        """Run action(IAudioEndpointVolume) on the default speakers (flow 0) or microphone (flow 1). Role 0 is
+        the default device, 2 the default device for calls."""
         if not self.audio:
             return
         dev = c_void_p()
         try:
-            if vtcall(self.audio, 4, (c_int, c_int, POINTER(c_void_p)), 0, 0, byref(dev)) == 0 and dev:
+            if vtcall(self.audio, 4, (c_int, c_int, POINTER(c_void_p)), flow, role, byref(dev)) == 0 and dev:
                 ep = c_void_p()
                 if vtcall(dev, 3, (POINTER(GUID), DWORD, c_void_p, POINTER(c_void_p)),
                           byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, byref(ep)) == 0 and ep:
@@ -1947,6 +2030,22 @@ class SysInfo:
     def set_mute(self, muted):
         self._with_endpoint(lambda ep: vtcall(ep, 14, (BOOL, c_void_p), bool(muted), None))   # SetMute
         self.muted = bool(muted)
+
+    def poll_mic(self):
+        got = []
+
+        def read(ep):
+            m = BOOL()
+            if vtcall(ep, 15, (POINTER(BOOL),), byref(m)) == 0:                  # GetMute
+                got.append(not m.value)
+        self._with_endpoint(read, flow=1)
+        self.mic = got[0] if got else None
+
+    def set_mic(self, on):
+        """Mute or unmute the microphone: the default one, and the default for calls if that's another one."""
+        for role in (0, 2):
+            self._with_endpoint(lambda ep: vtcall(ep, 14, (BOOL, c_void_p), not on, None), flow=1, role=role)
+        self.poll_mic()
 
     def poll_battery(self):
         st = SYSTEM_POWER_STATUS()
@@ -2668,6 +2767,7 @@ class Dock:
         self.usage = DataUsage()
         threading.Thread(target=self.usage.import_windows, name='usage-import', daemon=True).start()
         self.start_apps, self.start_apps_t = [], 0.0   # [(name, app ID)] from the Start menu, for the corners menu
+        self.keep_awake = False   # Quick Settings' Keep awake tile (not saved)
         self.refresh_start_apps()
         self.taskbar = TaskbarControl(cfg)
         self.groups, self.group_list, self.run_order = {}, [], []
@@ -2861,9 +2961,15 @@ class Dock:
         samples =('888 Mbps', '8.8 Gbps') if self.cfg.get('speed_bits') else ('1023 KB/s', '1023 MB/s')
         return measure('↓', f)[0] + 3 * s + max(measure(x, f)[0] for x in samples) + 2 * s
 
+    def load_w(self):
+        """Fixed width for the CPU and memory readout: a label column and the widest value."""
+        f = font('ui', 11 * self.scale)
+        return measure('RAM', f)[0] + 5 * self.scale + measure('100%', f)[0] + 2 * self.scale
+
     def status_parts(self):
         s, t, si = self.scale, self.theme, self.sys
-        parts = [('speed', self.speed_w())] if self.cfg.get('show_speed', True) else []
+        parts = [('load', self.load_w())] if self.cfg.get('show_cpu_ram', True) else []
+        parts += [('speed', self.speed_w())] if self.cfg.get('show_speed', True) else []
         parts += [('net', 20 * s), ('vol', 20 * s)]
         if si.battery:
             parts.append(('bat', 20 * s))
@@ -2877,7 +2983,16 @@ class Dock:
         si, cfg = self.sys, self.cfg
         return (si.battery is not None, si.battery and si.battery[0] >= 100, si.time_s, si.date_s,
                 cfg.get('show_battery_percent'), cfg.get('show_date'), cfg.get('show_speed', True),
-                cfg.get('speed_bits'))
+                cfg.get('speed_bits'), cfg.get('show_cpu_ram', True))
+
+    def status_part_at(self, it, kind):
+        """(left, width) of one part of the status item, in the item's own coordinates, or None."""
+        x = 10 * self.scale
+        for k, w in self.status_parts():
+            if k == kind:
+                return x, w
+            x += w + 6 * self.scale
+        return None
 
     def hidden(self):
         """Fully out of sight: slid away (auto-hide) or hidden for a full-screen app."""
@@ -3355,7 +3470,10 @@ class Dock:
         elif k == 'settings':
             self.popup(self.dock_menu())
         elif k == 'status':
-            if self.panel.visible:
+            if getattr(self, 'hover_load', False):
+                self.panel.hide()
+                shell_open('taskmgr.exe')
+            elif self.panel.visible:
                 self.panel.hide()
             else:
                 self.panel.show(it)
@@ -3558,6 +3676,9 @@ class Dock:
         m.add('Show internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
         m.add('Speed in Mbps (bits)', lambda: self.toggle('speed_bits'), checked=c.get('speed_bits'),
               enabled=c.get('show_speed', True))
+        m.add('Show CPU and memory use', lambda: self.set_opt('show_cpu_ram', not c.get('show_cpu_ram', True)),
+              checked=c.get('show_cpu_ram', True))
+        m.add('Task Manager', lambda: shell_open('taskmgr.exe'))
         return m
 
     def clock_menu(self):
@@ -3578,6 +3699,8 @@ class Dock:
             return 'nothing'
         if target == self.SHOW_DESKTOP:
             return 'Show desktop'
+        if target.startswith(ACTION_PREFIX):
+            return dict(CORNER_ACTIONS).get(target[len(ACTION_PREFIX):], target[len(ACTION_PREFIX):])
         if target.lower().startswith('shell:appsfolder\\'):
             aid = target.split('\\', 1)[1].lower()
             for g in self.group_list:
@@ -3594,7 +3717,16 @@ class Dock:
         return list(v) if isinstance(v, list) else ([v] if v else [])
 
     def set_corner(self, corner, taps, target):
-        """taps: 1, 2 or 3. Stores a plain value for one action, a list [one, two, three taps] for more."""
+        """taps: 1, 2 or 3. Stores a plain value for one action, a list [one, two, three taps] for more.
+        taps 0: press and hold, kept apart in `touchpad_holds`."""
+        if taps == 0:
+            holds = dict(self.cfg.get('touchpad_holds') or {})
+            if target:
+                holds[corner] = target
+            else:
+                holds.pop(corner, None)
+            self.set_opt('touchpad_holds', holds)
+            return
         acts = self.corner_actions(corner)
         while len(acts) < taps:
             acts.append(None)
@@ -3626,29 +3758,80 @@ class Dock:
         for corner in TOUCHPAD_CORNERS:
             acts = self.corner_actions(corner)
             cm = m.sub(corner.replace('-', ' ').capitalize())
-            for taps, label in ((1, 'One tap'), (2, 'Two taps'), (3, 'Three taps')):
-                cur = acts[taps - 1] if len(acts) >= taps else None
-                tm = cm.sub('%s: %s' % (label, self.describe_target(cur)))
-                if front:
-                    tm.add('The app in front: %s' % name,
-                           lambda c=corner, t=taps, f=front: self.set_corner(c, t, f), checked=cur == front)
-                tm.add('Show desktop', lambda c=corner, t=taps: self.set_corner(c, t, self.SHOW_DESKTOP),
-                       checked=cur == self.SHOW_DESKTOP)
-                tm.add('File Explorer', lambda c=corner, t=taps: self.set_corner(c, t, self.EXPLORER),
-                       checked=cur == self.EXPLORER)
-                tm.add('Nothing', lambda c=corner, t=taps: self.set_corner(c, t, None), checked=not cur)
-                tm.sep()
-                if cur and cur not in (front, self.SHOW_DESKTOP, self.EXPLORER):
-                    tm.add(self.describe_target(cur), lambda: None, checked=True)   # set earlier: a file, an app...
-                self.apps_menu(tm.sub('An app'), corner, taps, cur)
-                tm.add('A program or shortcut file…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
+            for taps, label in ((1, 'One tap'), (2, 'Two taps'), (3, 'Three taps'), (0, 'Press and hold')):
+                if taps == 0:
+                    cm.sep()
+                    cur = (self.cfg.get('touchpad_holds') or {}).get(corner)
+                else:
+                    cur = acts[taps - 1] if len(acts) >= taps else None
+                self.target_menu(cm.sub('%s: %s' % (label, self.describe_target(cur))), corner, taps, cur,
+                                 name, front)
         m.sep()
-        swipes = self.cfg.get('touchpad_edge_swipes', True)
+        c = self.cfg
+        swipes = c.get('touchpad_edge_swipes', True)
         m.add('Slide along the top edge for volume, the bottom edge for brightness',
               lambda: self.set_opt('touchpad_edge_swipes', not swipes), checked=swipes)
+        sp = m.sub('Slide speed')
+        for label, v in (('Slow', 'slow'), ('Normal', 'normal'), ('Fast', 'fast')):
+            sp.add(label, lambda v=v: self.set_opt('touchpad_slide_speed', v),
+                   checked=c.get('touchpad_slide_speed', 'normal') == v, enabled=swipes)
+        m.add('Reverse slide direction (sliding left turns it up)',
+              lambda: self.set_opt('touchpad_slide_reverse', not c.get('touchpad_slide_reverse')),
+              checked=bool(c.get('touchpad_slide_reverse')), enabled=swipes)
         m.sep()
         m.add('Websites and other targets: edit settings file…',
               lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
+
+    def target_menu(self, tm, corner, taps, cur, name, front):
+        """What one corner gesture runs: one, two or three taps (taps 1..3) or press and hold (taps 0)."""
+        if front:
+            tm.add('The app in front: %s' % name,
+                   lambda c=corner, t=taps, f=front: self.set_corner(c, t, f), checked=cur == front)
+        tm.add('Show desktop', lambda c=corner, t=taps: self.set_corner(c, t, self.SHOW_DESKTOP),
+               checked=cur == self.SHOW_DESKTOP)
+        tm.add('File Explorer', lambda c=corner, t=taps: self.set_corner(c, t, self.EXPLORER),
+               checked=cur == self.EXPLORER)
+        tm.add('Nothing', lambda c=corner, t=taps: self.set_corner(c, t, None), checked=not cur)
+        tm.sep()
+        if cur and cur not in (front, self.SHOW_DESKTOP, self.EXPLORER) and not cur.startswith(ACTION_PREFIX):
+            tm.add(self.describe_target(cur), lambda: None, checked=True)   # set earlier: a file, an app...
+        am = tm.sub('An action')
+        for aid, label in CORNER_ACTIONS:
+            am.add(label, lambda c=corner, t=taps, v=ACTION_PREFIX + aid: self.set_corner(c, t, v),
+                   checked=cur == ACTION_PREFIX + aid)
+        self.apps_menu(tm.sub('An app'), corner, taps, cur)
+        tm.add('A program or shortcut file…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
+
+    def run_action(self, aid):
+        """A built-in corner action (CORNER_ACTIONS)."""
+        if aid == 'play-pause':
+            press_keys(VK_MEDIA_PLAY_PAUSE)
+        elif aid == 'next-track':
+            press_keys(VK_MEDIA_NEXT_TRACK)
+        elif aid == 'previous-track':
+            press_keys(VK_MEDIA_PREV_TRACK)
+        elif aid == 'mute':
+            press_keys(VK_VOLUME_MUTE)
+            SetTimer(self.hwnd, T_SOON, 150, None)
+        elif aid == 'screenshot':
+            press_keys(VK_LWIN, VK_SHIFT, ord('S'))
+        elif aid == 'lock':
+            LockWorkStation()          # (Windows ignores a sent Win+L)
+        elif aid == 'clipboard':
+            press_keys(VK_LWIN, ord('V'))
+        elif aid == 'task-view':
+            press_keys(VK_LWIN, VK_TAB)
+        elif aid == 'last-app':
+            self.switch_to_last()
+        elif aid == 'close-window':
+            fg = GetForegroundWindow()
+            root = (GetAncestor(fg, GA_ROOTOWNER) or fg) if fg else None
+            # never the desktop, the dock or the Windows taskbar
+            if root and root not in self.own and class_name(root) not in ('Progman', 'WorkerW', 'Shell_TrayWnd',
+                                                                          'Shell_SecondaryTrayWnd'):
+                close_window(root)
+        else:
+            log('unknown corner action:', aid)
 
     def refresh_start_apps(self):
         """Reload the Start menu's app list in the background (at start-up, and when the corners menu opens if the
@@ -3681,11 +3864,11 @@ class Dock:
 
     def choose_corner_file(self, corner, taps):
         """Windows' Open dialog: pick any program, shortcut or file for a corner's one, two or three taps."""
-        path = pick_file('Choose what %s, %s opens' % (corner.replace('-', ' '),
-                                                       {1: 'one tap', 2: 'two taps', 3: 'three taps'}[taps]))
+        how = {0: 'press and hold', 1: 'one tap', 2: 'two taps', 3: 'three taps'}[taps]
+        path = pick_file('Choose what %s, %s opens' % (corner.replace('-', ' '), how))
         if path:
             self.set_corner(corner, taps, path)
-            log('touchpad %s, %d tap(s): set to %s' % (corner, taps, path))
+            log('touchpad %s, %s: set to %s' % (corner, how, path))
 
     def dock_menu(self):
         c = self.cfg
@@ -3717,6 +3900,8 @@ class Dock:
         btn.add('Internet speed', lambda: self.toggle('show_speed'), checked=c.get('show_speed', True))
         btn.add('Internet speed in Mbps (bits)', lambda: self.toggle('speed_bits'), checked=c.get('speed_bits'),
                 enabled=c.get('show_speed', True))
+        btn.add('CPU and memory use', lambda: self.set_opt('show_cpu_ram', not c.get('show_cpu_ram', True)),
+                checked=c.get('show_cpu_ram', True))
         btn.add('Date under the time', lambda: self.toggle('show_date'), checked=c.get('show_date'))
         btn.add('Settings button (the gear)',
                 lambda: self.set_opt('show_settings_button', not c.get('show_settings_button', True)),
@@ -3739,6 +3924,13 @@ class Dock:
     def set_opt(self, key, value):
         self.cfg[key] = value
         self.apply_config()
+
+    def set_keep_awake(self, on):
+        """Keep the PC and the screen from going to sleep while the dock runs (like PowerToys Awake). Not saved:
+        it ends when you switch it off, quit or restart the dock."""
+        self.keep_awake = bool(on)
+        SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0))
+        log('keep awake', 'on' if on else 'off')
 
     def toggle(self, key):
         self.set_opt(key, not self.cfg.get(key))
@@ -3998,7 +4190,15 @@ class Dock:
         x = x0 + 10 * s
         gf = font('icon', 16 * s)
         for kind, w in self.status_parts():
-            if kind == 'speed':
+            if kind == 'load':
+                # CPU on top, memory below, like the speed: labels on the left, values right-aligned
+                f = font('ui', 11 * s)
+                warn = lambda v, hi: 0xFFFF6B6B if v is not None and v >= hi else t.text
+                c.text('CPU', f, t.text2, x, cy - 17 * s, w, 16.5 * s, 0, 2)
+                c.text(si.cpu_s, f, warn(si.cpu, 90), x, cy - 17 * s, w, 16.5 * s, 2, 2)
+                c.text('RAM', f, t.text2, x, cy + 0.5 * s, w, 16.5 * s, 0, 0)
+                c.text(si.ram_s, f, warn(si.ram and si.ram[0], 90), x, cy + 0.5 * s, w, 16.5 * s, 2, 0)
+            elif kind == 'speed':
                 # download on top, upload below (like the clock's two lines); arrows in a column, values
                 # right-aligned so their units line up next to the Wi-Fi icon
                 f = font('ui', 11 * s)
@@ -4047,6 +4247,9 @@ class Dock:
         if k == 'clock':
             return si.long_date
         if k == 'status':
+            if getattr(self, 'hover_load', False) and si.ram:
+                return 'CPU %s  ·  Memory in use %.1f of %.1f GB (%d%%)  ·  Click for Task Manager' \
+                       % (si.cpu_s, si.ram[1] / 2.0 ** 30, si.ram[2] / 2.0 ** 30, si.ram[0])
             parts = []
             if si.net == 'wifi':
                 parts.append('Wi-Fi%s' % ((': ' + shown_net(si.ssid)) if si.ssid else ''))
@@ -4061,6 +4264,8 @@ class Dock:
             if si.battery:
                 pct, charging, _ = si.battery
                 parts.append('Battery %d%%%s' % (pct, ' (charging)' if charging else ''))
+            if self.keep_awake:
+                parts.append('Keep awake on')
             rows = self.usage.summary()
             if rows:
                 parts.insert(1, 'Data used today %s, since %s: %s' % (format_bytes(sum(r[1] for r in rows)),
@@ -4167,7 +4372,20 @@ class Dock:
                 self.render()
                 return
         self.set_hover(self.hit(x, y))
+        sub = self.on_load_part(x)
+        if sub != getattr(self, 'hover_load', False):
+            self.hover_load = sub          # the label changes between the CPU/memory part and the rest
+            self.request_render()
         self.update_targets()
+
+    def on_load_part(self, x):
+        """The pointer (x in the dock window) is over the CPU and memory readout."""
+        it = self.hover
+        if it is None or it.kind != 'status' or not self.cfg.get('show_cpu_ram', True):
+            return False
+        part = self.status_part_at(it, 'load')
+        rx = x - (self.side_pad + it.x)
+        return bool(part) and rx < part[0] + part[1] + 3 * self.scale
 
     def drag_reorder(self):
         pins = self.cfg['pins']
@@ -4269,6 +4487,8 @@ class Dock:
         self.sys.poll_clock()
         self.sys.poll_volume()
         self.sys.poll_speed()
+        if self.cfg.get('show_cpu_ram', True):
+            self.sys.poll_load()
         si = self.sys
         net = (si.ssid or getattr(si, 'net_name', '') or 'Wi-Fi') if si.net == 'wifi' else \
             ((getattr(si, 'net_name', '') or 'Ethernet') if si.net == 'ethernet' else '')
@@ -4533,6 +4753,8 @@ class Dock:
             self.taps.fire()
         elif tid == T_EDGE:
             self.taps.close_brightness()
+        elif tid == T_HOLD:
+            self.taps.on_hold()
 
     def show_preview(self, it):
         cx = self.win_x + self.side_pad + it.x + it.w / 2.0
@@ -4556,8 +4778,11 @@ class Dock:
                 n_sep += 1
             key = it.group.key if it.kind == 'app' else 'sep%d' % n_sep if it.kind == 'sep' else it.kind
             centre[key] = int(self.win_x + self.side_pad + it.x + it.w / 2.0)
-            if it.kind == 'status' and self.cfg.get('show_speed', True):   # the speed readout, the status's first part
-                centre['speed'] = int(self.win_x + self.side_pad + it.x + 10 * self.scale + self.speed_w() / 2.0)
+            if it.kind == 'status':          # the CPU/memory and speed readouts, parts of the status item
+                for part in ('load', 'speed'):
+                    at = self.status_part_at(it, part)
+                    if at:
+                        centre[part] = int(self.win_x + self.side_pad + it.x + at[0] + at[1] / 2.0)
         lines.append('buttons: ' + '  '.join('%s@%d' % (k, v) for k, v in centre.items()
                                               if not k.startswith(('pin:', 'run:'))))
         lines.append('apps:')
@@ -4681,6 +4906,9 @@ class Dock:
                     self.refresh_blur()
                     apply_menu_theme(self.theme.light)
                     self.icon_px_cache = None
+                    if self.panel.visible:              # e.g. its own Dark mode tile was clicked
+                        self.panel.dark = dark_mode_on()
+                        self.panel.render()
                 if area == 'intl':
                     self.sys.poll_clock()
                 if wp != 0x2F:
@@ -4985,6 +5213,10 @@ class TouchpadTaps:
     (WM_INPUT) only while a finger is on the pad, so this costs nothing at rest. A tap: down and up within
     0.3 s, moving under 3% of the pad, starting inside the corner zone (16% of the width, 20% of the height).
 
+    Press and hold (`touchpad_holds`, e.g. {"bottom-left": "glassdock:play-pause"}): a finger held still in a
+    corner for 0.6 s runs that corner's hold action. Unlike a tap it doesn't click. A physical click (pressing the
+    pad down) is neither a tap nor a hold. Built-in actions ("glassdock:<id>", CORNER_ACTIONS) work for taps too.
+
     Edge swipes (`touchpad_edge_swipes`): one finger that comes down in a corner and slides along the top or
     bottom edge toward the other corner works as a slider (back and forth, until it lifts). Top edge: volume (Windows' own volume keys, so its volume flyout shows),
     left to right is louder. Bottom edge: screen brightness, left to right is brighter. Sliding across most of
@@ -4996,6 +5228,8 @@ class TouchpadTaps:
     EDGE_DRIFT = 0.15         # while it stays within 15% of the height it started at
     VOL_STEP = 0.016          # one volume key (2%) per 1.6% of the width: the width is ~100%
     BRIGHT_GAIN = 125.0       # brightness points per pad width
+    SPEEDS = {'slow': 0.6, 'normal': 1.0, 'fast': 1.6}   # `touchpad_slide_speed`
+    HOLD_S, HOLD_MOVE = 0.6, 0.04   # press and hold: a still finger (under 4% of the pad) in a corner for 0.6 s
 
     def __init__(self, dock):
         self.d = dock
@@ -5008,6 +5242,11 @@ class TouchpadTaps:
         self.bright = None        # BrightnessHelper while bottom-edge swipes are in use
         self.bright_val = None    # brightness we last set (0..100), or None until read
         self.bright_sent = 0.0
+        self.bright_late = None
+        self.button = False       # the pad is pressed down (a physical click), in the latest report
+        self.clicked = False      # ...at some point during this touch
+        self.hold_corner = None   # the corner whose press-and-hold timer is running
+        self.held = False         # this touch ran a hold action
         self.ok = False
         try:
             self.hid = ctypes.WinDLL('hid')
@@ -5040,8 +5279,9 @@ class TouchpadTaps:
         return dev
 
     def on_input(self, lp):
-        corners = self.d.cfg.get('touchpad_corners') or {}
-        if not corners and not self.d.cfg.get('touchpad_edge_swipes', True):
+        cfg = self.d.cfg
+        corners = cfg.get('touchpad_corners') or {}
+        if not corners and not cfg.get('touchpad_holds') and not cfg.get('touchpad_edge_swipes', True):
             return
         try:
             n = c_uint()
@@ -5069,11 +5309,20 @@ class TouchpadTaps:
             if self.hid.HidP_GetUsageValue(0, 0x0D, 0, 0x54, byref(count), pp, report, size) == 0x00110000 \
                     and count.value > 1:                                             # contact count
                 self.multi = True
+            # the pad pressed down (a clickpad's physical click): a click, not a tap or a hold
+            us, nu = (c_ushort * 8)(), c_ulong(8)
+            self.button = self.hid.HidP_GetUsages(0, 0x09, 0, us, byref(nu), pp, report, size) == 0x00110000 \
+                and 1 in us[:nu.value]
             self._track(fingers, corners)
         except Exception:
             if not getattr(self, '_err', False):
                 self._err = True
                 log('touchpad tap error:', traceback.format_exc())
+
+    def corner_at(self, x, y):
+        """'top-left' and so on, or a partial name such as '-left' when (x, y) isn't in a corner zone."""
+        return ('top' if y < self.ZONE_Y else 'bottom' if y > 1 - self.ZONE_Y else '') + '-' + \
+               ('left' if x < self.ZONE_X else 'right' if x > 1 - self.ZONE_X else '')
 
     def _track(self, fingers, corners):
         now = time.time()
@@ -5081,9 +5330,13 @@ class TouchpadTaps:
             if self.down is None:
                 self.down, self.multi = (now, fingers[0][0], fingers[0][1]), False
                 self.cur = fingers[0]
-                self.slide = None
+                self.slide, self.held, self.clicked = None, False, self.button
+                self.arm_hold(fingers[0])
             else:
                 self.cur = fingers[0]
+                self.clicked = self.clicked or self.button
+                if self.hold_corner and (self.multi or self.clicked or self._moved() > self.HOLD_MOVE):
+                    self.disarm_hold()
                 self._edge(fingers[0], now)
             return
         if self.down is None:
@@ -5091,15 +5344,17 @@ class TouchpadTaps:
         t0, x0, y0 = self.down
         x1, y1 = getattr(self, 'cur', (x0, y0))
         self.down = None
+        self.disarm_hold()
+        if self.held:                 # the hold already ran its action
+            return
         if self.slide is not None:
             self.end_slide()
             return
-        if not corners:
+        if not corners or self.clicked:
             return
         if self.multi or now - t0 > self.MAX_T or abs(x1 - x0) > self.MAX_MOVE or abs(y1 - y0) > self.MAX_MOVE:
             return
-        corner = ('top' if y0 < self.ZONE_Y else 'bottom' if y0 > 1 - self.ZONE_Y else '') + '-' + \
-                 ('left' if x0 < self.ZONE_X else 'right' if x0 > 1 - self.ZONE_X else '')
+        corner = self.corner_at(x0, y0)
         target = corners.get(corner)
         if not target:
             return
@@ -5116,8 +5371,49 @@ class TouchpadTaps:
             return
         self.open(corner, target)
 
+    def _moved(self):
+        """How far the finger has gone since it came down (the larger of across and down, in pad widths)."""
+        _, x0, y0 = self.down
+        x1, y1 = self.cur
+        return max(abs(x1 - x0), abs(y1 - y0))
+
+    def arm_hold(self, f):
+        """A finger came down: if its corner has a press-and-hold action, start the clock."""
+        corner = self.corner_at(*f)
+        if (self.d.cfg.get('touchpad_holds') or {}).get(corner) and not self.button:
+            self.hold_corner = corner
+            SetTimer(self.d.hwnd, T_HOLD, int(self.HOLD_S * 1000), None)
+
+    def disarm_hold(self):
+        if self.hold_corner:
+            KillTimer(self.d.hwnd, T_HOLD)
+            self.hold_corner = None
+
+    def on_hold(self):
+        """The hold timer: the finger is still down, still and alone in the corner, so run the hold action. A held
+        finger doesn't click (only quick taps do), so nothing else happens."""
+        KillTimer(self.d.hwnd, T_HOLD)
+        corner, self.hold_corner = self.hold_corner, None
+        if not corner or self.down is None or self.multi or self.clicked or self.slide is not None \
+                or self._moved() > self.HOLD_MOVE:
+            return
+        target = (self.d.cfg.get('touchpad_holds') or {}).get(corner)
+        if target:
+            self.held = True
+            self.pending = None
+            KillTimer(self.d.hwnd, T_TAPS)
+            self.open(corner, target, how='hold')
+
+    def _gain(self):
+        """Slide speed and direction from the settings: a multiplier, negative when reversed."""
+        c = self.d.cfg
+        return self.SPEEDS.get(c.get('touchpad_slide_speed', 'normal'), 1.0) * \
+            (-1.0 if c.get('touchpad_slide_reverse') else 1.0)
+
     def _edge(self, f, now):
         """A finger moving: start or continue an edge swipe."""
+        if self.held:
+            return
         if not self.d.cfg.get('touchpad_edge_swipes', True) or self.multi:
             if self.slide is not None:
                 self.end_slide()
@@ -5136,11 +5432,13 @@ class TouchpadTaps:
         s = self.slide
         s['end'] = x
         if s['edge'] == 'top':
-            n = int((x - s['x']) / self.VOL_STEP)
+            g = self._gain()
+            step = self.VOL_STEP / abs(g)
+            n = int((x - s['x']) / step)
             if n:
                 for _ in range(min(abs(n), 50)):
-                    press_keys(VK_VOLUME_UP if n > 0 else VK_VOLUME_DOWN)
-                s['x'] += n * self.VOL_STEP
+                    press_keys(VK_VOLUME_UP if n * g > 0 else VK_VOLUME_DOWN)
+                s['x'] += n * step
                 SetTimer(self.d.hwnd, T_SOON, 150, None)        # the dock's speaker icon catches up
         else:
             self._brighten(x, now)
@@ -5149,7 +5447,7 @@ class TouchpadTaps:
         s = self.slide
         if s is None or self.bright_val is None:
             return            # not read yet: the whole move is applied once it is
-        v = max(0.0, min(100.0, self.bright_val + (x - s['x']) * self.BRIGHT_GAIN))
+        v = max(0.0, min(100.0, self.bright_val + (x - s['x']) * self.BRIGHT_GAIN * self._gain()))
         s['x'] = x
         if int(round(v)) != int(round(self.bright_val)) or final:
             self.bright_val = v
@@ -5166,7 +5464,7 @@ class TouchpadTaps:
         s = self.slide
         if s and s['edge'] == 'bottom' and self.bright is not None:
             if self.bright_val is None:
-                self.bright_late = s['end'] - s['x']      # applied when the brightness has been read
+                self.bright_late = (s['end'] - s['x']) * self._gain()   # applied when the brightness is read
             elif s.get('dirty'):
                 self._brighten(s['end'], time.time(), final=True)
             SetTimer(self.d.hwnd, T_EDGE, 30000, None)    # keep the helper a while for the next swipe
@@ -5210,13 +5508,17 @@ class TouchpadTaps:
             if action:
                 self.open(corner, action)
 
-    def open(self, corner, target):
+    def open(self, corner, target, how='tap'):
         now = time.time()
-        if self.d.cfg.get('touchpad_double_tap'):
+        if how == 'tap' and self.d.cfg.get('touchpad_double_tap'):
             prev, self.last_tap = self.last_tap, (now, corner)
             if not (prev and prev[1] == corner and now - prev[0] < 0.5):
                 return
             self.last_tap = None
+        if target.startswith(ACTION_PREFIX):
+            log('touchpad %s %s: %s' % (corner, how, target[len(ACTION_PREFIX):]))
+            self.d.run_action(target[len(ACTION_PREFIX):])
+            return
         # tapping again while that app is in front sends it away: back to the app before it, or the desktop
         aumid = target.split('shell:AppsFolder\\', 1)[1].lower() if target.lower().startswith('shell:appsfolder\\') \
             else None
@@ -5225,10 +5527,10 @@ class TouchpadTaps:
         group = next((g for g in self.d.group_list if aumid and aumid in ((g.aumid or '').lower(),
                                                                          g.key.lower().split(':', 1)[-1])), None)
         if group is not None and root in group.windows:
-            log('touchpad %s tap: %s is in front, minimizing it' % (corner, target))
+            log('touchpad %s %s: %s is in front, minimizing it' % (corner, how, target))
             PostMessageW(root, WM_SYSCOMMAND, SC_MINIMIZE, 0)
             return
-        log('touchpad %s tap: opening %s' % (corner, target))
+        log('touchpad %s %s: opening %s' % (corner, how, target))
         send_empty_input()        # lets the app that opens come to the front
         shell_open(target)
 
@@ -5373,7 +5675,11 @@ class QuickPanel:
              ('airplane', '', 'Airplane mode', 'ms-settings:network-airplanemode'),
              ('saver', '', 'Energy saver', 'ms-settings:batterysaver'),
              ('night', '', 'Night light', 'ms-settings:nightlight'),
+             ('dark', '', 'Dark mode', None),             # switches here (the panel stays open)
+             ('mic', '', 'Microphone', None),             # mutes and unmutes here
+             ('awake', '', 'Keep awake', None),           # switches here
              ('more', '', 'More', None))
+    SWITCHES = ('dark', 'mic', 'awake')
 
     def __init__(self, dock):
         self.d = dock
@@ -5402,13 +5708,16 @@ class QuickPanel:
     def show(self, item):
         d, s, m = self.d, self.d.scale, self.d.mon
         self.item = item
-        self.w, self.h = int(352 * s), int(410 * s)
+        rows = (len(self.TILES) + 2) // 3
+        self.w, self.h = int(352 * s), int((410 + (rows - 2) * 76) * s)
         cx = d.win_x + d.side_pad + item.x + item.w / 2.0
         self.x = int(max(m.left + 8 * s, min(m.right - self.w - 8 * s, cx - self.w / 2.0)))
         self.y = int(m.bottom - d.margin_px - d.body_h - 12 * s - self.h)
         d.sys.poll_volume()
         d.sys.poll_battery()
         d.sys.poll_network()
+        d.sys.poll_mic()
+        self.dark = dark_mode_on()
         if not self.bt_busy:
             self.bt = bluetooth_on()
         if self.bright is None:
@@ -5463,7 +5772,8 @@ class QuickPanel:
         for i, t in enumerate(self.TILES):
             col, row = i % 3, i // 3
             self.regions['tile:' + t[0]] = (pad + col * (tw + gap), pad + row * (th + gap), tw, th)
-        ys = pad + 2 * th + gap + 18 * s
+        rows = (len(self.TILES) + 2) // 3
+        ys = pad + rows * th + (rows - 1) * gap + 18 * s
         for name, y in (('bri', ys), ('vol', ys + 46 * s)):
             self.regions['icon:' + name] = (pad, y, 32 * s, 36 * s)
             self.regions['track:' + name] = (pad + 42 * s, y, W - 2 * pad - 42 * s - 50 * s, 36 * s)
@@ -5504,9 +5814,14 @@ class QuickPanel:
         for key, glyph, label, _ in self.TILES:
             x, y, w, h = self.regions['tile:' + key]
             on = ((key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
-                  or (key == 'bt' and bool(self.bt)))
+                  or (key == 'bt' and bool(self.bt)) or (key == 'dark' and getattr(self, 'dark', False))
+                  or (key == 'mic' and si.mic is True) or (key == 'awake' and d.keep_awake))
             if key == 'wifi':
                 label = shown_net(si.ssid) if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
+            elif key == 'mic':
+                label = 'Microphone' if si.mic else ('Mic muted' if si.mic is False else 'No microphone')
+                if si.mic is False:
+                    glyph = ''          # a microphone crossed out
             bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
             c.fill_rrect(x, y, w, h, 12 * s, bg)
             fg = 0xFF000000 if (on and not t.light) else (0xFFFFFFFF if on else t.text)
@@ -5614,6 +5929,20 @@ class QuickPanel:
                 self.bt_busy = False
                 PostMessageW(self.hwnd, WM_APP_PANEL, 0, 0)
             threading.Thread(target=switch, daemon=True).start()
+        elif name and name.startswith('tile:') and name[5:] in self.SWITCHES:
+            key = name[5:]
+            if key == 'mic':
+                if si.mic is not None:
+                    si.set_mic(not si.mic)
+                    log('microphone %s (Quick Settings)' % ('on' if si.mic else 'muted'))
+            elif key == 'dark':
+                self.dark = not getattr(self, 'dark', False)
+                set_dark_mode(self.dark)
+                log('dark mode %s (Quick Settings)' % ('on' if self.dark else 'off'))
+            elif key == 'awake':
+                self.d.set_keep_awake(not self.d.keep_awake)
+            self.d.request_render()
+            self.render()
         elif name and name.startswith('tile:'):
             key = name[5:]
             target = next(t[3] for t in self.TILES if t[0] == key)

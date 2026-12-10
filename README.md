@@ -30,9 +30,12 @@ online.
 
 - A Mac-like glass dock with your pinned and running apps, live window previews and magnifying icons.
 - Start, Search, hidden tray icons, Wi-Fi, volume, battery and the clock, with its own glass Quick Settings panel.
-- **Live internet speed** (↓ download, ↑ upload) next to the Wi-Fi icon, which Windows doesn't have.
+- **Live internet speed** (↓ download, ↑ upload) next to the Wi-Fi icon, which Windows doesn't have, and live **CPU and
+  memory use** next to it.
 - **Data used on every network**, today, this month, the last 30 days and since the first day on record, even networks you're not on.
-- **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times to open an app.
+- **Quick Settings switches** for Bluetooth, **Dark mode**, the **Microphone** and **Keep awake**.
+- **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times, or press and hold it, to open an
+  app or run an action (play/pause, next track, mute, screenshot, lock…).
 - **Touchpad edge slides**: slide along the top edge for volume, along the bottom edge for brightness.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
 - Light: about 32 MB of memory and about 1% of one CPU core (see **Memory and battery**).
@@ -86,7 +89,7 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
   - Right-click: a list of its windows, **New window**, **Pin/Unpin**, **Close**.
   - Drag a pinned icon sideways to reorder it. Drag it up off the dock to remove it.
 - **^** shows the hidden tray icons, in a popup above the dock.
-- **Internet speed**, **Wi-Fi, volume and battery**: see below.
+- **CPU and memory use**, **Internet speed**, **Wi-Fi, volume and battery**: see below.
 - **Clock**: click for the calendar and notifications, at the right edge above the dock.
 - **Gear** (GlassDock settings): click for the dock's menu, with every setting. Right-clicking an empty part of the
   dock, or the Search button, opens the same menu. Hide the gear under **Buttons**.
@@ -100,7 +103,12 @@ If the dock ever crashes or is force-closed, Windows brings its own taskbar back
 
 Click them for the glass Quick Settings panel:
 
-- a **Bluetooth** tile that turns Bluetooth on and off (lit when it's on), like Windows' own;
+- switches, lit when they're on, that work right in the panel:
+  - **Bluetooth**, like Windows' own tile;
+  - **Dark mode**: switches Windows (and the dock, when its glass follows Windows) between dark and light;
+  - **Microphone**: mutes and unmutes your mic (it shows a crossed-out mic while muted);
+  - **Keep awake**: the PC and screen don't go to sleep while it's on, like PowerToys Awake. It switches off when
+    the dock restarts;
 - tiles for Wi-Fi, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus
   **More**, which opens Windows' full panel. Bluetooth settings are in the status icons' right-click menu;
 - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
@@ -112,6 +120,12 @@ sound and power settings, data usage, and the internet speed options. Hovering o
 used, the volume and the battery.
 
 <br clear="right">
+
+### CPU and memory use
+
+**CPU** (all cores together) and **RAM** (memory in use) in percent, updated every second, just left of the internet
+speed. A value turns red at 90% or more. Hover for memory in GB, and click to open Task Manager. Hide it with
+**Show CPU and memory use** in the status icons' right-click menu, or under **Buttons** in the dock's menu.
 
 ### Internet speed
 
@@ -145,14 +159,17 @@ The dock adds up what you download and upload on each Wi-Fi network (by name) an
 
 Tap a corner of the touchpad to open an app. One, two or three quick taps on the same corner can each open
 something different, and tapping again while that app is in front minimizes it, so you're back where you were.
+Each corner also has a **press and hold** action: rest a finger still in the corner for about half a second.
 
 **Set it up from the dock:** click the **gear** at the right end of the dock → **Touchpad corners** → a corner →
-**One tap / Two taps / Three taps** → one of:
+**One tap / Two taps / Three taps / Press and hold** → one of:
 
 - **The app in front**: the app you were using when you opened the menu;
 - **Show desktop** (tap again to bring your windows back);
 - **File Explorer**;
 - **Nothing**;
+- **An action**: Play / pause, Next track, Previous track, Mute / unmute, Screenshot (snip), Lock the PC, Clipboard
+  history, Task View, Jump to the last app, or Close the window in front;
 - **An app** → a letter → any app from the Start menu's All apps list, Store apps included (WhatsApp, LinkedIn…);
 - **A program or shortcut file…**: pick any program, shortcut or file in Windows' Open dialog. A shortcut stays a
   shortcut, so its own settings (for example, which browser or app profile it opens) still apply.
@@ -169,18 +186,27 @@ file…** at the bottom of the same menu):
   "top-left": ["shell:AppsFolder\\<app ID>", "C:\\path\\to\\second.lnk", "C:\\path\\to\\third.lnk"],
   "top-right": "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}",
   "bottom-right": "shell:AppsFolder\\Microsoft.Windows.Explorer"
+},
+"touchpad_holds": {
+  "bottom-left": "glassdock:play-pause"
 }
 ```
 
 - Corners: `top-left`, `top-right`, `bottom-left`, `bottom-right`.
-- A single value is what one tap opens; a list is `[one tap, two taps, three taps]`.
+- A single value is what one tap opens; a list is `[one tap, two taps, three taps]`. `touchpad_holds` holds each
+  corner's press-and-hold action.
 - A value is anything Windows can open: an app as `shell:AppsFolder\<AppID>` (`Get-StartApps` in Windows PowerShell
-  lists app IDs), a shortcut or program path, or a website.
+  lists app IDs), a shortcut or program path, or a website. Or an action: `glassdock:play-pause`, `next-track`,
+  `previous-track`, `mute`, `screenshot`, `lock`, `clipboard`, `task-view`, `last-app` or `close-window`.
 
 **What counts as a tap:** one finger, quick (under 0.3 s) and still, starting in the corner (about a sixth of the pad's
 width). Drags, longer presses and two-finger taps are ignored. After a tap, the dock waits about half a second for
 more taps before acting, when that corner has two- or three-tap actions. A tap still clicks where the pointer is, as
 any touchpad tap does; set `"touchpad_double_tap": true` to make single-action corners need two taps.
+
+**What counts as a hold:** one finger resting still in the corner for 0.6 s. Unlike a tap, a hold doesn't click, so it's
+the cleanest trigger for actions such as play/pause. Pressing the pad down (a physical click) is never a tap or a hold,
+so clicking or dragging from a bottom corner works as usual.
 
 It costs nothing while you aren't touching the touchpad.
 
@@ -193,7 +219,12 @@ It costs nothing while you aren't touching the touchpad.
 
 You can slide back and forth until you lift your finger; sliding across most of the pad goes from 0 to 100%. The
 slide has to start in a corner, so moving the pointer near an edge doesn't change anything (the pointer still moves
-while you slide). Turn it off at the bottom of the **Touchpad corners** menu (`"touchpad_edge_swipes": false`).
+while you slide). At the bottom of the **Touchpad corners** menu:
+
+- **Slide speed**: **Slow** (the same slide changes about 60% as much, for fine control), **Normal** or **Fast**
+  (about two-thirds of the way across reaches 100%);
+- **Reverse slide direction**: sliding left turns volume and brightness up;
+- the switch that turns the slides off (`"touchpad_edge_swipes": false`).
 
 ## Jump to your last app (four-finger swipe)
 
@@ -217,8 +248,8 @@ change `last_app_hotkey` in the settings file. To turn off the fade, set `switch
 
 Click the **gear** (or right-click an empty part of the dock): icon size, dark or light glass, frosted glass, corner roundness (subtle,
 rounded, Mac-like or pill), magnification, app names, window previews, auto-hide, keeping maximized windows above the
-dock, touchpad corners, which buttons to show (Search, Task View, battery percentage, date, internet speed and its
-units), and start with Windows.
+dock, touchpad corners and slides, which buttons to show (Search, Task View, battery percentage, date, internet speed
+and its units, CPU and memory use), and start with Windows.
 
 The glass is a live blur of whatever is behind the dock. Its tint adapts: clearer over dark backgrounds and smokier
 over bright ones, so icons and text stay readable. **Frosted glass** makes it less see-through.
@@ -242,7 +273,10 @@ Why it's light:
 - It only does work when something changes: the clock, the speed readout once a second, or you using the dock.
   It never redraws while it's hidden.
 - Touchpad corner taps cost nothing until you touch the touchpad.
-- The internet speed reads Windows' own traffic counters (under half a millisecond a second).
+- The internet speed reads Windows' own traffic counters (under half a millisecond a second). The CPU and memory
+  readout is two more small calls a second.
+- Brightness from the touchpad slide uses a small helper that starts on the first slide and closes 30 seconds after
+  the last one. Keep awake is one Windows call, not a running program.
 - Data counting adds a few numbers each second and saves once a minute.
 - No browser engine, no background service, no downloads. Python itself is about 4 MB of that 32 MB; the rest is
   icons, the glass and the dock's windows.
