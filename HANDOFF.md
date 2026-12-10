@@ -107,7 +107,8 @@ All of this was verified live on this machine.
    `CompositionGeometricClip` of a rounded rectangle). `Dock.make_body()` builds a live-glass layer, or falls back
    to the standard blur.
 7. **SysInfo:** wlanapi for SSID and signal, NLM for internet, Core Audio for volume, GetSystemPowerStatus for battery,
-   locale-formatted time and date, and `poll_speed` (decision 14) for the internet speed.
+   locale-formatted time and date, and `poll_speed` (decision 14) for the internet speed, `poll_load` (CPU from GetSystemTimes,
+   memory from GlobalMemoryStatusEx) and `poll_mic` / `set_mic` (Core Audio's default capture endpoint, decision 19).
 8. **Windows on the taskbar:** `is_task_window()` applies the taskbar rules (visible, not a tool window, unowned,
    not cloaked). `WinInfo` works out each window's app identity in this order: window AUMID, process AUMID, exe.
    UWP frame windows are handled through their CoreWindow child. `is_host_exe()` names windows of Windows host
@@ -125,6 +126,10 @@ All of this was verified live on this machine.
     - Events come from the shell hook (window created, destroyed, activated, flashing), the appbar callback
       (full-screen notices) and the TaskbarCreated message (Explorer restarts).
 11. **Preview:** a layered popup with DWM thumbnails.
+11b. **TouchpadTaps:** raw touchpad input: corner taps, press and hold, edge slides (decisions 15, 18, 19).
+   **QuickPanel:** the glass Quick Settings panel; `SWITCHES` are the tiles that act in place (dark, mic, awake).
+   `CORNER_ACTIONS` / `Dock.run_action` are the built-in corner actions; `Dock.target_menu` builds each gesture's
+   submenu.
 12. **Entry points:** `main()`, plus `stop_running()`, which hands over smoothly between instances.
     `restore_taskbar()` (for `--restore`) and quitting both call `restore_shell_panels()` (decision 12).
 
@@ -295,6 +300,33 @@ All of this was verified live on this machine.
     via `WM_APP_PANEL` to the dock window). Windows shows no brightness flyout for WMI changes; the screen itself
     is the feedback. On by default (`touchpad_edge_swipes`); a switch at the bottom of the Touchpad corners menu.
     The pointer still moves while you swipe (raw input can't hold it back). The user confirmed both edges work.
+19. **More options** (2026-12-10; the user picked them from a list of suggestions, and confirmed all of them work):
+    - **Built-in corner actions:** a corner target may be `glassdock:<id>` (`CORNER_ACTIONS`): play-pause,
+      next-track, previous-track (media keys), mute, screenshot (Win+Shift+S), lock (`LockWorkStation`, because
+      Windows ignores a sent Win+L), clipboard (Win+V), task-view, last-app (`switch_to_last`) and close-window
+      (`close_window` on the foreground root, never the desktop, the taskbar or the dock). `TouchpadTaps.open` runs
+      them through `Dock.run_action`. Each gesture's menu has an **An action** submenu (`target_menu`).
+    - **Press and hold** (`touchpad_holds`, {corner: target}): a finger comes down in a corner that has a hold action,
+      `T_HOLD` fires after 0.6 s, and if the finger is still down, alone, still (under 4% of the pad) and the pad
+      isn't pressed, the action runs (`on_hold`); the lift then does nothing and no slide can start. A held finger
+      doesn't click, unlike a tap. `set_corner(corner, 0, target)` stores holds.
+    - **Physical clicks** are now ignored by taps and holds: each report's Button page (0x09) usage 1 on link
+      collection 0 is the pad being pressed down (`self.button`, `self.clicked`), so clicking or dragging from a bottom
+      corner of a clickpad doesn't fire anything.
+    - **Slide speed and direction:** `touchpad_slide_speed` (slow 0.6, normal 1.0, fast 1.6) and
+      `touchpad_slide_reverse` scale and flip both slides (`_gain`).
+    - **Quick Settings tiles:** Dark mode (`dark_mode_on` / `set_dark_mode`: AppsUseLightTheme and
+      SystemUsesLightTheme, then the ImmersiveColorSet broadcast on a thread; the dock repaints the panel when the
+      broadcast arrives), Microphone (`set_mic` mutes the default capture device for roles 0 and 2; the tile shows
+      F781, a crossed-out mic, while muted) and Keep awake (`Dock.set_keep_awake`: SetThreadExecutionState with
+      ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED on the dock's thread; not saved, so a restart ends
+      it; the status hover label says "Keep awake on"). The panel grew a third row of tiles (it is 76 epx taller).
+      Glyphs checked by rendering Segoe Fluent Icons: E7A1 dark mode, E720 / F781 mic, EC32 keep awake.
+    - **CPU and memory readout** (`show_cpu_ram`, on by default): a 'load' status part left of the speed, two lines
+      (CPU, RAM) like the speed, red at 90% or more. `on_load_part` decides whether the pointer is over it: the hover
+      label then shows memory in GB, and a click opens Task Manager instead of Quick Settings.
+      `status_part_at` gives each status part's position (the state dump's `load@` and `speed@` use it).
+    - Memory after these: Task Manager showed about 22 MB (private working set) a few minutes after start.
 
 ## Known limitations
 
@@ -534,6 +566,10 @@ Gotchas:
 - **2026-12-10:**
   - Touchpad edge swipes: slide from one top corner to the other for volume, along the bottom edge for
     brightness (decision 18). The user confirmed both work.
+  - More options from a list of suggestions (decision 19): built-in corner actions, press and hold, slide speed and
+    direction, Dark mode / Microphone / Keep awake tiles, CPU and memory readout. Simulated touchpad tests (holds,
+    actions, physical clicks, slide speed and direction: 10 cases) passed; the user confirmed all of them work.
+    docs/quick_settings.png predates the new row of tiles.
 
 ## Ideas and open items
 
