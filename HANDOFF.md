@@ -283,6 +283,18 @@ All of this was verified live on this machine.
 17. **Demo mode for screenshots:** `GLASSDOCK_DEMO=1` shows generic network names ("Home Wi-Fi", …) via
     `shown_net`. `dev\backdrop.py` puts a plain gradient window over the screen, just under the dock, so no desktop
     icons, files or windows show behind the glass. For README screenshots without personal details.
+18. **Touchpad edge swipes** (2026-12-10, user request): one finger that comes down in a corner zone (the same
+    16% × 20% as taps) and slides along the top or bottom edge toward the other corner becomes a slider, until it
+    lifts (`TouchpadTaps._edge`). It starts once the finger moved 8% of the width toward the other side while
+    staying within 15% of the height it started at; starting in a corner keeps ordinary pointer moves near an
+    edge from counting. Top edge: volume, by pressing Windows' volume keys (one 2% step per 1.6% of the width), so
+    Windows' own volume flyout shows; `T_SOON` refreshes the dock's speaker icon. Bottom edge: brightness, 125
+    points per pad width, through a `BrightnessHelper` (the same hidden PowerShell/WMI process as Quick Settings)
+    started on the first swipe, sent at most every 60 ms, and closed 30 s after the last swipe (`T_EDGE`); its
+    first read takes about a second, and a move made before that is applied when it arrives (`on_brightness`,
+    via `WM_APP_PANEL` to the dock window). Windows shows no brightness flyout for WMI changes; the screen itself
+    is the feedback. On by default (`touchpad_edge_swipes`); a switch at the bottom of the Touchpad corners menu.
+    The pointer still moves while you swipe (raw input can't hold it back). The user confirmed both edges work.
 
 ## Known limitations
 
@@ -519,6 +531,9 @@ Gotchas:
   - Demo mode and backdrop for README screenshots (decision 17). The first capture run was stopped by the user
     partway: dock.png, quick_settings.png and data_menu.png were taken (in %TEMP%\gd-shots, not yet checked or
     committed); the user's corner settings were restored from the backup and the dock restarted normally.
+- **2026-12-10:**
+  - Touchpad edge swipes: slide from one top corner to the other for volume, along the bottom edge for
+    brightness (decision 18). The user confirmed both work.
 
 ## Ideas and open items
 

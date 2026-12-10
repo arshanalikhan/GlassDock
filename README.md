@@ -33,6 +33,7 @@ online.
 - **Live internet speed** (↓ download, ↑ upload) next to the Wi-Fi icon, which Windows doesn't have.
 - **Data used on every network**, today, this month, the last 30 days and since the first day on record, even networks you're not on.
 - **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times to open an app.
+- **Touchpad edge slides**: slide along the top edge for volume, along the bottom edge for brightness.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
 - Light: about 32 MB of memory and about 1% of one CPU core (see **Memory and battery**).
 
@@ -182,6 +183,17 @@ more taps before acting, when that corner has two- or three-tap actions. A tap s
 any touchpad tap does; set `"touchpad_double_tap": true` to make single-action corners need two taps.
 
 It costs nothing while you aren't touching the touchpad.
+
+### Slide along an edge: volume and brightness
+
+- **Volume:** put one finger in a top corner and slide along the top edge. Toward the right is louder, toward the
+  left is quieter, and Windows' volume flyout shows the level.
+- **Brightness:** the same along the bottom edge. Toward the right is brighter. The first slide after a while takes
+  about a second to start changing.
+
+You can slide back and forth until you lift your finger; sliding across most of the pad goes from 0 to 100%. The
+slide has to start in a corner, so moving the pointer near an edge doesn't change anything (the pointer still moves
+while you slide). Turn it off at the bottom of the **Touchpad corners** menu (`"touchpad_edge_swipes": false`).
 
 ## Jump to your last app (four-finger swipe)
 

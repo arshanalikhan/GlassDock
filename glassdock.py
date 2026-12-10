@@ -548,6 +548,7 @@ T_ACTIVATE = 13
 T_REFOCUS = 14
 T_HOTKEY = 15
 T_TAPS = 16
+T_EDGE = 17                 # closes the brightness helper a while after the last bottom-edge swipe
 FLASH_PULSE = 5.0   # seconds an orange "needs attention" mark pulses before it stays steady (and stops redrawing)
 WM_HOTKEY = 0x0312
 HOTKEY_LAST_APP = 1
@@ -1365,6 +1366,7 @@ DEFAULTS = {
     'show_speed': True,       # internet speed (download / upload) left of the Wi-Fi icon
     'touchpad_corners': {},   # e.g. {"top-left": "shell:AppsFolder\\<app id>"}: a quick tap there opens it
     'touchpad_double_tap': False,
+    'touchpad_edge_swipes': True,   # slide along the touchpad's top edge: volume; bottom edge: brightness
     'speed_bits': False,      # false: KB/s, then MB/s from 1024 KB/s; true: Mbps
     'last_app_hotkey': 'ctrl+alt+shift+L',   # jumps straight to the last app (map a 4-finger swipe to it)
     'switch_animation': True,
@@ -3641,6 +3643,10 @@ class Dock:
                 self.apps_menu(tm.sub('An app'), corner, taps, cur)
                 tm.add('A program or shortcut file…', lambda c=corner, t=taps: self.choose_corner_file(c, t))
         m.sep()
+        swipes = self.cfg.get('touchpad_edge_swipes', True)
+        m.add('Slide along the top edge for volume, the bottom edge for brightness',
+              lambda: self.set_opt('touchpad_edge_swipes', not swipes), checked=swipes)
+        m.sep()
         m.add('Websites and other targets: edit settings file…',
               lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
 
@@ -4525,6 +4531,8 @@ class Dock:
             self.on_hotkey_timer()
         elif tid == T_TAPS:
             self.taps.fire()
+        elif tid == T_EDGE:
+            self.taps.close_brightness()
 
     def show_preview(self, it):
         cx = self.win_x + self.side_pad + it.x + it.w / 2.0
@@ -4686,6 +4694,10 @@ class Dock:
             if getattr(self, 'taps', None) is not None:
                 self.taps.on_input(lp)
             return None
+        if msg == WM_APP_PANEL:          # the edge-swipe brightness helper read the current brightness
+            if getattr(self, 'taps', None) is not None:
+                self.taps.on_brightness()
+            return 0
         if msg == WM_HOTKEY:
             if wp == HOTKEY_LAST_APP:
                 self.hotkey_t0 = time.time()
@@ -4971,9 +4983,19 @@ class TouchpadTaps:
     """Quick one-finger taps in a corner of the precision touchpad open an app (`touchpad_corners` in the
     settings, e.g. {"top-left": "shell:AppsFolder\\<app id>"}). Windows sends the touchpad's raw finger data
     (WM_INPUT) only while a finger is on the pad, so this costs nothing at rest. A tap: down and up within
-    0.3 s, moving under 3% of the pad, starting inside the corner zone (16% of the width, 20% of the height)."""
+    0.3 s, moving under 3% of the pad, starting inside the corner zone (16% of the width, 20% of the height).
+
+    Edge swipes (`touchpad_edge_swipes`): one finger that comes down in a corner and slides along the top or
+    bottom edge toward the other corner works as a slider (back and forth, until it lifts). Top edge: volume (Windows' own volume keys, so its volume flyout shows),
+    left to right is louder. Bottom edge: screen brightness, left to right is brighter. Sliding across most of
+    the pad goes from 0 to 100%."""
 
     ZONE_X, ZONE_Y, MAX_T, MAX_MOVE = 0.16, 0.20, 0.30, 0.03
+    # an edge swipe starts in a corner zone (like the taps), so moving the pointer near an edge doesn't count...
+    EDGE_START = 0.08         # ...and becomes a swipe once the finger moved 8% of the width toward the other corner
+    EDGE_DRIFT = 0.15         # while it stays within 15% of the height it started at
+    VOL_STEP = 0.016          # one volume key (2%) per 1.6% of the width: the width is ~100%
+    BRIGHT_GAIN = 125.0       # brightness points per pad width
 
     def __init__(self, dock):
         self.d = dock
@@ -4982,6 +5004,10 @@ class TouchpadTaps:
         self.multi = False        # another finger joined: not a tap
         self.last_tap = None      # (t, corner) for double taps
         self.pending = None       # (corner, taps so far, time of the last, actions) while counting taps
+        self.slide = None         # an edge swipe in progress: {'edge', 'x' (last applied), ...}
+        self.bright = None        # BrightnessHelper while bottom-edge swipes are in use
+        self.bright_val = None    # brightness we last set (0..100), or None until read
+        self.bright_sent = 0.0
         self.ok = False
         try:
             self.hid = ctypes.WinDLL('hid')
@@ -5015,7 +5041,7 @@ class TouchpadTaps:
 
     def on_input(self, lp):
         corners = self.d.cfg.get('touchpad_corners') or {}
-        if not corners:
+        if not corners and not self.d.cfg.get('touchpad_edge_swipes', True):
             return
         try:
             n = c_uint()
@@ -5055,14 +5081,21 @@ class TouchpadTaps:
             if self.down is None:
                 self.down, self.multi = (now, fingers[0][0], fingers[0][1]), False
                 self.cur = fingers[0]
+                self.slide = None
             else:
                 self.cur = fingers[0]
+                self._edge(fingers[0], now)
             return
         if self.down is None:
             return
         t0, x0, y0 = self.down
         x1, y1 = getattr(self, 'cur', (x0, y0))
         self.down = None
+        if self.slide is not None:
+            self.end_slide()
+            return
+        if not corners:
+            return
         if self.multi or now - t0 > self.MAX_T or abs(x1 - x0) > self.MAX_MOVE or abs(y1 - y0) > self.MAX_MOVE:
             return
         corner = ('top' if y0 < self.ZONE_Y else 'bottom' if y0 > 1 - self.ZONE_Y else '') + '-' + \
@@ -5082,6 +5115,91 @@ class TouchpadTaps:
                 SetTimer(self.d.hwnd, T_TAPS, 450, None)
             return
         self.open(corner, target)
+
+    def _edge(self, f, now):
+        """A finger moving: start or continue an edge swipe."""
+        if not self.d.cfg.get('touchpad_edge_swipes', True) or self.multi:
+            if self.slide is not None:
+                self.end_slide()
+            return
+        x, y = f
+        if self.slide is None:
+            t0, x0, y0 = self.down
+            edge = 'top' if y0 < self.ZONE_Y else 'bottom' if y0 > 1 - self.ZONE_Y else None
+            side = 1 if x0 < self.ZONE_X else -1 if x0 > 1 - self.ZONE_X else 0   # +1: started at the left
+            if not edge or not side or abs(y - y0) > self.EDGE_DRIFT or (x - x0) * side < self.EDGE_START:
+                return
+            self.slide = {'edge': edge, 'x': x0, 'end': x}
+            log('touchpad %s-edge swipe: %s' % (edge, 'volume' if edge == 'top' else 'brightness'))
+            if edge == 'bottom':
+                self.open_brightness()
+        s = self.slide
+        s['end'] = x
+        if s['edge'] == 'top':
+            n = int((x - s['x']) / self.VOL_STEP)
+            if n:
+                for _ in range(min(abs(n), 50)):
+                    press_keys(VK_VOLUME_UP if n > 0 else VK_VOLUME_DOWN)
+                s['x'] += n * self.VOL_STEP
+                SetTimer(self.d.hwnd, T_SOON, 150, None)        # the dock's speaker icon catches up
+        else:
+            self._brighten(x, now)
+
+    def _brighten(self, x, now, final=False):
+        s = self.slide
+        if s is None or self.bright_val is None:
+            return            # not read yet: the whole move is applied once it is
+        v = max(0.0, min(100.0, self.bright_val + (x - s['x']) * self.BRIGHT_GAIN))
+        s['x'] = x
+        if int(round(v)) != int(round(self.bright_val)) or final:
+            self.bright_val = v
+            if final or now - self.bright_sent > 0.06 or v in (0.0, 100.0):
+                self.bright.send('set %d' % int(round(v)))
+                self.bright_sent = now
+                s['dirty'] = False
+            else:
+                s['dirty'] = True
+        else:
+            self.bright_val = v
+
+    def end_slide(self):
+        s = self.slide
+        if s and s['edge'] == 'bottom' and self.bright is not None:
+            if self.bright_val is None:
+                self.bright_late = s['end'] - s['x']      # applied when the brightness has been read
+            elif s.get('dirty'):
+                self._brighten(s['end'], time.time(), final=True)
+            SetTimer(self.d.hwnd, T_EDGE, 30000, None)    # keep the helper a while for the next swipe
+        self.slide = None
+
+    def open_brightness(self):
+        KillTimer(self.d.hwnd, T_EDGE)
+        self.bright_late = None
+        if self.bright is None or self.bright.proc is None or self.bright.proc.poll() is not None:
+            self.bright, self.bright_val = BrightnessHelper(self.d.hwnd), None
+        else:
+            self.bright.send('get')       # it may have changed since (keys, Quick Settings)
+
+    def on_brightness(self):
+        """The helper read the current brightness."""
+        v = self.bright.value if self.bright is not None else None
+        if not isinstance(v, int):
+            if v == 'none':
+                log('touchpad bottom-edge swipe: this screen has no brightness control')
+            return
+        if self.slide is None or self.bright_val is None:
+            self.bright_val = float(v)
+        late, self.bright_late = getattr(self, 'bright_late', None), None
+        if late:
+            v = max(0.0, min(100.0, self.bright_val + late * self.BRIGHT_GAIN))
+            self.bright_val = v
+            self.bright.send('set %d' % int(round(v)))
+
+    def close_brightness(self):
+        KillTimer(self.d.hwnd, T_EDGE)
+        if self.bright is not None:
+            self.bright.close()
+        self.bright, self.bright_val = None, None
 
     def fire(self):
         KillTimer(self.d.hwnd, T_TAPS)
