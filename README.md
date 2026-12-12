@@ -14,7 +14,7 @@ online.
   <tr>
     <td align="center">
       <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-launch.mp4"><img src="docs/glassdock-launch.jpg" alt="GlassDock launch video, landscape" width="480"></a><br>
-      ▶ <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-launch.mp4">Every feature, narrated</a> (56 s, landscape)
+      ▶ <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-launch.mp4">Every feature, narrated</a> (75 s, landscape)
     </td>
     <td align="center">
       <a href="https://github.com/arshanalikhan/GlassDock/raw/main/docs/glassdock-reel.mp4"><img src="docs/glassdock-reel.jpg" alt="GlassDock reel, vertical" width="200"></a><br>

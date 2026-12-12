@@ -570,6 +570,20 @@ Gotchas:
     direction, Dark mode / Microphone / Keep awake tiles, CPU and memory readout. Simulated touchpad tests (holds,
     actions, physical clicks, slide speed and direction: 10 cases) passed; the user confirmed all of them work.
     docs/quick_settings.png retaken (2026-12-12) with the new row, in demo mode over dev\backdrop.py.
+- **2026-12-12:**
+  - README screenshots retaken: docs/quick_settings.png (the new row of tiles; demo mode over dev\backdrop.py) and
+    docs/dock.png (now with the CPU/RAM readout; taken once RAM was at 50%, so the readout isn't red: the user asked
+    for a low reading; pointer parked just past the dock's right end at the bottom edge, which keeps an auto-hidden
+    dock up without magnifying anything).
+  - Both videos updated with the new features. Landscape (narrated, Heart): 74.5 s, 14 scenes; new `load`, `hold`
+    and `edges` scenes and a longer `quick` (new panel, the three new tiles outlined), narration lines quick2, load,
+    hold, edges; the timeline comes from brag-output\work\make_landscape_index.py (also cuts both music tracks to
+    the new length). Vertical (music only, 60 s on the track's beats): `hold`, `edges` and `load` replace the
+    corners-menu shot, the 3D tile wall and auto-hide; the Quick Settings words are now Dark mode / Microphone / Keep
+    awake / One click (brag-output\work\make_vertical.py). Icons in the new scenes use Segoe Fluent Icons from
+    assets\fonts (a copy of C:\Windows\Fonts\SegoeIcons.ttf, declared with @font-face; brag-output isn't
+    committed). work\render_all.sh renders the public (Krux, credited) and personal (Samsung) versions of both;
+    docs\glassdock-launch.mp4 and docs\glassdock-reel.mp4 are the public ones re-encoded at about 0.65 Mbit/s.
 
 ## Ideas and open items
 
