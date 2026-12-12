@@ -569,7 +569,7 @@ Gotchas:
   - More options from a list of suggestions (decision 19): built-in corner actions, press and hold, slide speed and
     direction, Dark mode / Microphone / Keep awake tiles, CPU and memory readout. Simulated touchpad tests (holds,
     actions, physical clicks, slide speed and direction: 10 cases) passed; the user confirmed all of them work.
-    docs/quick_settings.png predates the new row of tiles.
+    docs/quick_settings.png retaken (2026-12-12) with the new row, in demo mode over dev\backdrop.py.
 
 ## Ideas and open items
 
