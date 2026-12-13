@@ -343,6 +343,10 @@ All of this was verified live on this machine.
   that covers a third or more of the one brought forward (never GlassDock's own). Tested with a forced topmost
   Explorer window over LinkedIn. It also logs "a window became always-on-top: ... ; in front: ..." whenever an app
   window gains the flag, to find what sets it.
+- No CPU temperature (checked 2026-12-13, user request): the only sensor Windows gives apps here is the ACPI zone
+  `\_TZ.TZ00` (Win32_PerfFormattedData_Counters_ThermalZoneInformation), which stays at 27.9 °C even under
+  full load, so it's a placeholder. A real reading needs a third-party kernel driver (LibreHardwareMonitor with
+  PawnIO); the user decided anything Windows doesn't ship isn't worth installing, so the dock has no temperature.
 - Windows that the old restore bug already un-maximized (Edge, at the time of writing) remember their normal size
   until they're maximized once.
 
