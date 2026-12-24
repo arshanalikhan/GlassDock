@@ -742,8 +742,9 @@ Gotchas:
 
 - **2026-12-25:** Wi-Fi and Bluetooth lists in Quick Settings, in both versions (decision 20). `versions_test.py` has a group
   for them (`lists`, 9 checks) that never joins, leaves or switches anything, because that would cut the user's connection.
-  The user confirmed that joining another network and connecting their headset work (Rust version). Not tried in the Python
-  version: the same two, and switching Wi-Fi off in either.
+  The user switched Bluetooth on from the list and said both lists work. By then the log showed no network joined and no
+  device connected through them, so those two count as untested until it has a line "joining a network worked" and
+  "connecting a device worked". Switching Wi-Fi off hasn't been tried either.
   bt_radio.ps1 now does Wi-Fi too. The user's own touchpad slides show up in the Rust version's log, so those work there.
 
 ## Ideas and open items
