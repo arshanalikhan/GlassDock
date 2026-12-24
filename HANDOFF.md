@@ -141,8 +141,7 @@ differed only in the live numbers. All 427 menu lines are the same too.
 - `build.rs` writes the resource object (icon, version, manifest) byte by byte, because `rc.exe` and `windres` aren't there either.
 - `build.cmd` passes `--remap-path-prefix`, or the exe would contain the path of the user's folder.
 - A fresh clone from GitHub builds with `rust\build.cmd` alone (checked 2026-12-24, 1 min 8 s).
-- Still to do, if the user wants it: a GitHub release with `GlassDock.exe`, so others needn't install Rust. The launch videos
-  still say 32 MB, from before the two memory improvements.
+- Still to do, if the user wants it: a GitHub release with `GlassDock.exe`, so others needn't install Rust.
 
 ## Current state
 
@@ -746,6 +745,17 @@ Gotchas:
   device connected through them, so those two count as untested until it has a line "joining a network worked" and
   "connecting a device worked". Switching Wi-Fi off hasn't been tried either.
   bt_radio.ps1 now does Wi-Fi too. The user's own touchpad slides show up in the Rust version's log, so those work there.
+  - Both videos updated for the Rust version and the lists. Landscape: 83.9 s, 15 scenes; a new `lists` scene right after
+    `quick` (a pointer opens Wi-Fi, picks a network, opens Bluetooth, connects the headphones) and a new `stats` (2 versions,
+    9 MB of memory in Rust, Never online), with new narration lines `lists` and `stats` (Heart, speed 0.92). Vertical: still
+    60 s and on the beat; `quick` now runs 8 s and ends with the lists, and `stats` says Rust or Python / 9 MB in Rust /
+    <1% CPU / Never online. `apps`, `load` and `end` are shorter to make room.
+    The lists are not a mock-up: brag-output\work\make_list_frames.py has the dock draw all 27 steps through `picture()` in
+    `dev\draw_panel.py`, with made-up names. After changing how the panel looks, run that, then make_landscape_index.py and
+    make_vertical.py, then render_all.sh.
+    Fixed on the way: the gradient headings had the tails of g, y and commas cut off (`background-clip: text` stops at the
+    line's box), so each has `padding-bottom: .22em; margin-bottom: -.22em`. Always run make_vertical.py right before
+    render_all.sh: that script puts the credit on the same line as the reel's fade to black and later deletes that line.
 
 ## Ideas and open items
 
