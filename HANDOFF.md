@@ -741,8 +741,9 @@ Gotchas:
     and signing in with the Rust version as the one that starts.
 
 - **2026-12-25:** Wi-Fi and Bluetooth lists in Quick Settings, in both versions (decision 20). `versions_test.py` has a group
-  for them (`lists`, 9 checks) that never joins, leaves or switches anything. Not tested by a script, because it would cut the
-  user's connection: joining and leaving a Wi-Fi network, switching Wi-Fi off, and connecting real headphones.
+  for them (`lists`, 9 checks) that never joins, leaves or switches anything, because that would cut the user's connection.
+  The user confirmed that joining another network and connecting their headset work (Rust version). Not tried in the Python
+  version: the same two, and switching Wi-Fi off in either.
   bt_radio.ps1 now does Wi-Fi too. The user's own touchpad slides show up in the Rust version's log, so those work there.
 
 ## Ideas and open items
