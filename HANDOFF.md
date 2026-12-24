@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-24, 23:45 IST. Update this file with every change.
+**Last updated:** 2026-12-24, 23:52 IST. Update this file with every change.
 
 **There are two versions** (since 2026-12-24, at the user's request, both on `main`): `glassdock.py` (Python) and `rust\`
 (Rust, builds to `GlassDock.exe`). They must keep looking and working the same, so **a change goes into both**; see
@@ -121,7 +121,8 @@ differed only in the live numbers. All 427 menu lines are the same too.
   window messages**. Breaking that rule panics ("already borrowed"); the message handler catches it, logs it and carries on.
 - **Crashes.** Python's ctypes turns an access violation into an exception; Rust can't. `on_crash` logs where it happened, brings the
   taskbar back, and starts a new dock if this one had run for over a minute (so it can't loop). Tested by making a thread
-  crash inside the running dock (`dev\lifecycle_test.py`).
+  crash inside the running dock, just after the start (`dev\lifecycle_test.py`) and after some minutes (the new dock was
+  there in 0.4 s).
 - **No PowerShell anywhere.** Brightness talks to WMI directly on a thread of its own (the Python version starts a PowerShell
   process of about 26 MB for as long as Quick Settings is open). Bluetooth, the Start menu's app list and Windows' data
   usage history are asked directly too, so `dev\bt_radio.ps1` and `dev\import_usage.ps1` are only used by Python.
@@ -138,6 +139,9 @@ differed only in the live numbers. All 427 menu lines are the same too.
   bring along.
 - `build.rs` writes the resource object (icon, version, manifest) byte by byte, because `rc.exe` and `windres` aren't there either.
 - `build.cmd` passes `--remap-path-prefix`, or the exe would contain the path of the user's folder.
+- A fresh clone from GitHub builds with `rust\build.cmd` alone (checked 2026-12-24, 1 min 8 s).
+- Still to do, if the user wants it: a GitHub release with `GlassDock.exe`, so others needn't install Rust. The launch videos
+  still say 32 MB, from before the two memory improvements.
 
 ## Current state
 
