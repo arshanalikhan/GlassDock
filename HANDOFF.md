@@ -53,7 +53,8 @@ online.
 - **Machine:** 2880×1800 laptop at 175% scaling, Windows 11 26H2 (build 26300). Dark theme. The Windows taskbar was
   already set to auto-hide before GlassDock.
 - **Runs under:** `pythonw.exe` from Python 3.13, which `.pyw` files open with. It also works with Python 3.10 (`python` on PATH).
-- **Repository:** https://github.com/arshanalikhan/GlassDock (public). Commit and push after each change.
+- **Repository:** https://github.com/arshanalikhan/GlassDock (public). Commit and push after each change. Nothing personal
+  goes in, not in examples or these notes either: no network, account, folder or shortcut names, and no window titles.
 - **Starts at sign-in:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassDock` =
   `"<Python 3.13>\pythonw.exe" "<this folder>\Start GlassDock.pyw"` (the folder is on the Desktop). When `start_with_windows` is true,
   each launch rewrites this entry, so moving the folder and launching once fixes it.
