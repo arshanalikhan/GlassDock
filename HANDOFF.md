@@ -1,6 +1,11 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-24, 22:45 IST. Update this file with every change.
+**Last updated:** 2026-12-24, 23:45 IST. Update this file with every change.
+
+**There are two versions** (since 2026-12-24, at the user's request, both on `main`): `glassdock.py` (Python) and `rust\`
+(Rust, builds to `GlassDock.exe`). They must keep looking and working the same, so **a change goes into both**; see
+[The Rust version](#the-rust-version). Unless a section says otherwise, it describes both: names of functions are the Python
+ones, and the Rust ones are the same or nearly so.
 
 ## Status: running again (2026-12-03)
 
@@ -40,9 +45,10 @@ app apart.
 
 ## What it is
 
-GlassDock replaces the Windows 11 taskbar with a small, centred glass dock. It's one Python file, `glassdock.py`,
+GlassDock replaces the Windows 11 taskbar with a small, centred glass dock. The Python version is one file, `glassdock.py`,
 using only the standard library plus Windows DLLs through `ctypes`: user32, gdi32, GDI+, dwmapi, shell32, ole32 and wlanapi.
-Nothing is installed, and it never goes online.
+The Rust version uses the same Windows functions through Microsoft's `windows` crate. Nothing is installed, and it never goes
+online.
 
 - **Machine:** 2880×1800 laptop at 175% scaling, Windows 11 26H2 (build 26300). Dark theme. The Windows taskbar was
   already set to auto-hide before GlassDock.
@@ -56,9 +62,12 @@ Nothing is installed, and it never goes online.
 
 | File | Purpose |
 |---|---|
-| `glassdock.py` | The whole dock (about 5,000 lines) |
+| `glassdock.py` | The whole Python version (about 6,300 lines) |
 | `Start GlassDock.pyw` | Launcher (no console), used by double-click, auto-start and Restart dock. It imports glassdock.py, so Python loads a compiled copy from `__pycache__` instead of compiling 6,000 lines at each start: 14.5 MB in Task Manager instead of 34. Restarting hands over from a running copy. |
-| `Stop GlassDock.cmd` | `python glassdock.py --restore`. If Python fails, it restarts Explorer. |
+| `rust\` | The Rust version: `src\` (its modules are listed in [The Rust version](#the-rust-version)), `build.rs` (icon, version details, manifest), `icon.ico` and `art\make_icon.py`, which draws it |
+| `rust\build.cmd` | Builds the Rust version and puts `GlassDock.exe` in the main folder |
+| `GlassDock.exe` | The built Rust version. Not committed (git-ignored). |
+| `Stop GlassDock.cmd` | `--restore` with `GlassDock.exe` if it's there, otherwise with `glassdock.py`. If that fails, it restarts Explorer. |
 | `README.md` | User guide |
 | `HANDOFF.md` | This file |
 | `dev\` | Test and recovery helpers (see Testing) |
@@ -69,6 +78,66 @@ Nothing is installed, and it never goes online.
 Command-line options: `--quit` (stop and restore the taskbar), `--restore` (works even after a crash), `--state`
 (live internals and memory), `--dump` (detection only, without starting the dock). Starting the dock with the
 environment variable `GLASSDOCK_DEBUG=1` adds `[debug]` log lines for every focus hand-off.
+
+## The Rust version
+
+**Why:** the user asked what a Rust version would change, saw the measured comparison (less memory and processor time, a faster
+start, no Python needed; harder to change, has to be built) and chose to have both. Measured with `dev\measure.py`
+on 2026-12-24 (one core = 1000 ms a second):
+
+| | Rust | Python |
+|---|---|---|
+| Memory in Task Manager, 38 s after starting | 8.5–8.8 MB (private 12.4) | 14.4–14.7 MB (private 20.2) |
+| Processor, out of sight | 2.9 and 3.8 ms a second | 5.9 ms a second |
+| Processor, on screen | 6.8 and 7.0 ms a second | 8.6 ms a second |
+| From double-click to the dock on screen | 0.30 s | 0.49 s |
+
+The user runs the Rust version (since 2026-12-24, 23:47). Auto-start follows whichever was started last.
+
+**Same outside, same inside.** Same window classes, app messages, timer numbers, settings file, usage file, log and `--state`
+text. That's what lets either one take over from the other (`WM_APP_HANDOVER`), and lets every test in `dev\` run against
+either one. Layout and drawing are the same to the pixel: compared on 2026-12-24, Quick Settings was identical, and the dock
+differed only in the live numbers. All 427 menu lines are the same too.
+
+**Modules** (`rust\src`):
+
+| File | What's in it |
+|---|---|
+| `main.rs` | Command line, taking over from a running dock, what happens on an error or a crash |
+| `dock.rs` | `Dock`: state, layout, timers, mouse, auto-hide, full screen, Search, the message handler |
+| `draw.rs`, `gfx.rs`, `theme.rs`, `glass.rs` | Drawing the dock; GDI+; colours; the live glass (Windows.UI.Composition) |
+| `groups.rs`, `apps.rs`, `icons.rs` | Which apps are on the dock and which windows belong to them; app names, Start menu apps; icons |
+| `focus.rs`, `switcher.rs` | Clicks, focus, switching windows, Windows' own panels, the hidden icons; the last-app fade |
+| `menu.rs`, `menus.rs` | A menu whose items run closures; what the menus offer, touchpad-corner settings and actions |
+| `preview.rs`, `panel.rs`, `brightness.rs` | Window previews; Quick Settings; screen brightness |
+| `touchpad.rs` | Corner taps, holds and edge slides from raw touchpad data |
+| `sysinfo.rs`, `network.rs`, `usage.rs` | Clock, sound, battery, speed, CPU and memory; which network; data used |
+| `taskbar.rs`, `config.rs`, `win.rs`, `logfile.rs`, `state.rs` | Hiding the Windows taskbar; settings and auto-start; Win32 helpers; the log; `--state`, `--dump`, `--restore` |
+
+**What's different inside, and why:**
+
+- **Windows calls back while the dock is calling Windows** (SetWindowPos, menus, COM). So `Dock` is never borrowed mutably: every
+  method takes `&self`, state is in `Cell`/`RefCell`, and **no `RefCell` borrow may be held across a call that can run other
+  window messages**. Breaking that rule panics ("already borrowed"); the message handler catches it, logs it and carries on.
+- **Crashes.** Python's ctypes turns an access violation into an exception; Rust can't. `on_crash` logs where it happened, brings the
+  taskbar back, and starts a new dock if this one had run for over a minute (so it can't loop). Tested by making a thread
+  crash inside the running dock (`dev\lifecycle_test.py`).
+- **No PowerShell anywhere.** Brightness talks to WMI directly on a thread of its own (the Python version starts a PowerShell
+  process of about 26 MB for as long as Quick Settings is open). Bluetooth, the Start menu's app list and Windows' data
+  usage history are asked directly too, so `dev\bt_radio.ps1` and `dev\import_usage.ps1` are only used by Python.
+- **Rounding:** Python rounds halves to the even number, Rust's `round()` away from zero. `rnd()` and `round_ties_even()` keep the
+  layout the same.
+
+**Building.** `rust\build.cmd`, or `cargo build` for a quick debug build (`rust\target\debug\GlassDock.exe`).
+
+- Toolchain: `stable-x86_64-pc-windows-gnu`, minimal profile, installed in the user's profile on 2026-12-24 (about 840 MB in
+  `%USERPROFILE%\.rustup` and `.cargo`; not on PATH). It needs no Visual Studio. `rustup self uninstall` removes it.
+- This PC also has an old, incomplete `C:\MinGW` on PATH. Rust's own linker must come first, which `build.cmd` takes care of. In
+  another shell, put `...\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained` of the toolchain at the start of PATH.
+- **The `windows` crate stays at 0.58.** Newer ones link with raw-dylib, which on this toolchain needs an assembler that Rust doesn't
+  bring along.
+- `build.rs` writes the resource object (icon, version, manifest) byte by byte, because `rc.exe` and `windres` aren't there either.
+- `build.cmd` passes `--remap-path-prefix`, or the exe would contain the path of the user's folder.
 
 ## Current state
 
@@ -276,9 +345,10 @@ All of this was verified live on this machine.
   - **Gear button** (2026-12-08, user request: with many apps the dock had no empty space left to right-click for
     its menu): item kind `settings` after the clock (`show_settings_button`, default on, switch under Buttons);
     a click opens `dock_menu`. Right-click on Search or a divider still opens it too.
-    - The user's setup: top-left = [main Claude, `Desktop\second.lnk`, `Desktop\third.lnk`], bottom-left = WhatsApp,
+    - The user's setup: top-left = the main Claude, and two more copies of it through shortcuts on the Desktop (two and
+      three taps); bottom-left = WhatsApp,
       top-right = Show desktop (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`), bottom-right = File Explorer.
-      All three Claude copies share one app ID, so a single tap while second/third is in front minimizes that.
+      All three Claude copies share one app ID, so a single tap while one of the others is in front minimizes that.
 16. **Data used per network** also shows in the Quick Settings panel and in the status icons' hover label. The
     panel shows a small table (2026-12-07, user request): columns Today / This month / Last 30 days (today plus the
     29 days before), rows All networks and the current network. One line of text didn't fit the panel's width, so
@@ -357,8 +427,26 @@ keyboard alone while they run. The older scripts assume this screen's geometry: 
 the window, apps start 187 px into the body, 77 px per app, and the shown dock's top is y=1594. The 2026-12-03
 scripts read positions from `--state` instead.
 
-- `python glassdock.py --state`: live app groups, window IDs, status values and memory. Use this first. Its
-  `buttons:` line and each app's `x=` give on-screen centres for test scripts.
+- `python glassdock.py --state`, or `GlassDock.exe --state`: live app groups, window IDs, status values and memory, of
+  whichever version is running. Use this first. Its `buttons:` line and each app's `x=` give on-screen centres for test
+  scripts.
+- **For both versions, after every change:**
+  - `python -u dev\versions_test.py [group ...]`: about 70 checks of everything the dock does, with real clicks on windows of
+    its own (`dev\test_windows.py`), so the user's apps are left alone: switching, minimizing, cycling, the last-app
+    shortcut, Start and Search, dragging, pinning, previews, Quick Settings, the hidden icons, the calendar, auto-hide, full
+    screen, menus, opening an app. It tests whichever version is running, and waits when the user touches the mouse. The
+    groups are `click switch start drag preview panel windows hide menu launch`; `menus` prints every menu instead, so the
+    versions' menus can be compared with `diff`. The very first opening of the calendar after Windows starts fails the
+    "nothing cut off" check in both versions: its window doesn't exist before, so the dock can't size it (from the
+    second time on it's right).
+  - `python -u dev\lifecycle_test.py`: 14 checks, no mouse: starting, restarting, taking over in both directions, `--quit`,
+    `--restore` after being killed, a crash inside the Rust dock. The Windows taskbar must come back each time and never
+    show in between.
+  - `python -u dev\measure.py python rust`: start-up time, memory and processor time of each, measured the same way.
+- `python -u dev\touchpad_test.py`: 15 checks of taps, holds and slides in the Rust version, with made-up fingers
+  (`WM_APP_FINGER`, only accepted with `GLASSDOCK_DEBUG=1`). It uses corner actions of its own and puts the settings, volume
+  and brightness back.
+- `cargo test` in `rust\`: the few parts that can be tested without a screen (dates, sizes, shortcuts, rounding, corners).
 - `python -u dev\regression_test.py`: 29 checks with real clicks on the dock, about 2 minutes:
   - switching, minimizing (focus then goes to a window, not the dock) and restoring;
   - clicking an app with Start or Search open;
@@ -603,6 +691,23 @@ Gotchas:
     it. Eight programs were switched off within 24 s, probably by hand in Settings, where the dock is listed as
     "Python". The menu's **Start with Windows** now shows what Windows will really do, and ticking it clears that
     switch (`autostart_blocked`, `unblock_autostart`).
+  - **The Rust version** (see its section), with the same features. Found on the way, and fixed in the Python version too:
+    - **The dock could freeze while Windows looked up the Wi-Fi.** The watchdog caught it at 22:42: over 20 s inside
+      `WlanQueryInterface`, on the thread that handles clicks. The network is now asked on a thread of its own
+      (`_watch_network`, `network.rs`) and the dock shows the latest answer.
+    - "Calendar & notifications" had a single `&` (Windows took it for a shortcut marker); so did window titles with one.
+    - **The app in front** in the corners menu stored a wrong target for an app pinned by its file, which has no app ID.
+  - **Less work while out of sight, in both versions.** Measured inside the running dock, about 60% of its processor time
+    while hidden went to things nobody sees. Now it draws nothing then (it used to redraw every 3 s); it no longer looks 16
+    times a second whether Search is in front, because Windows announces that (`came_forward`, a WinEvent hook on
+    EVENT_SYSTEM_FOREGROUND; `watch_search` then runs only until the panel is gone); it doesn't read the volume then
+    (`come_up` reads it when the dock slides back); and it looks at the mouse every 250 ms instead of 100 once nobody has
+    touched the PC for a second. Out of sight: Python 8.8 → 5.9 ms a second, Rust 6.3 → 3.8 and 2.9.
+  - Tests that work for both versions: `versions_test.py` (68 of 68 for each), `lifecycle_test.py` (14 of 14), `measure.py`;
+    `touchpad_test.py` for Rust (15 of 15). With real fingers, the Rust version's log showed the right positions and
+    lengths; the user hasn't yet confirmed the corner actions there. Not tested: switching Bluetooth on from the Rust
+    version (it could connect the user's headphones), `reserve_space` in the Rust version (it rearranges the desktop icons),
+    and signing in with the Rust version as the one that starts.
 
 ## Ideas and open items
 

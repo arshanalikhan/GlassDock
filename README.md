@@ -2,9 +2,9 @@
 
 A small, centred, glass taskbar for Windows 11 that replaces the normal one.
 
-It is one Python file, `glassdock.py`. It uses only Python's standard library and parts that ship with Windows
-(user32, gdi32, GDI+, DWM, shell32, ole32, wlanapi, iphlpapi). It downloads nothing, installs nothing, and never goes
-online.
+It comes in **two versions that look and work the same**, one in Rust and one in Python: see
+[Which version?](#which-version). Both use only parts that ship with Windows (user32, GDI+, DWM, shell32, wlanapi…).
+They download nothing, install nothing, and never go online.
 
 ![GlassDock: apps, live internet speed, Wi-Fi, volume, battery and the clock](docs/dock.png)
 
@@ -38,26 +38,64 @@ online.
   app or run an action (play/pause, next track, mute, screenshot, lock…).
 - **Touchpad edge slides**: slide along the top edge for volume, along the bottom edge for brightness.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
-- Light: about 15 MB of memory and about 1% of one CPU core (see **Memory and battery**).
+- Light: about 9 MB of memory (Rust) or 15 MB (Python), and less than 1% of one CPU core (see **Memory and battery**).
+
+## Which version?
+
+| | **Rust** | **Python** |
+|---|---|---|
+| What you run | one small program, `GlassDock.exe` (1.2 MB) | `Start GlassDock.pyw`, which runs `glassdock.py` |
+| What it needs | nothing (Rust, once, to build it) | Python 3.10 or newer |
+| Memory, as Task Manager shows it | about 9 MB | about 15 MB |
+| Processor, while the dock is out of sight | 0.3–0.4% of one core | 0.6% of one core |
+| Processor, with the dock on screen | 0.7% of one core | 0.9% of one core |
+| Starts in | 0.3 seconds | 0.5 seconds |
+| To change something | edit `rust\src`, build again (under a minute), restart | edit `glassdock.py`, restart |
+
+**Rust** is the lighter one. **Python** is the easier one to read and change. Everything below is true for both, unless it
+says otherwise.
+
+They share their settings, pins and data totals, and starting one takes over from the other, so you can switch whenever you
+like: just start the other one. With **Start with Windows** on, the one you started last is the one that comes back when you
+sign in.
 
 ## Install on your laptop
 
-1. **Install Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/) or the
-   Microsoft Store. On python.org's installer, tick **Add python.exe to PATH**. You don't need any extra packages.
-2. **Download GlassDock.** Open a terminal in a permanent place, such as your Documents folder (the dock runs from
-   there), and run:
+**1. Download GlassDock.** Open a terminal in a permanent place, such as your Documents folder (the dock runs from there),
+and run:
 
-   ```powershell
-   git clone https://github.com/arshanalikhan/GlassDock
-   ```
+```powershell
+git clone https://github.com/arshanalikhan/GlassDock
+```
 
-   No git? On this GitHub page, click **Code → Download ZIP** and extract it instead.
-3. **Start it.** Double-click **Start GlassDock.pyw**. The Windows taskbar hides and the dock appears.
-   If double-clicking opens the file in an editor instead, open a terminal in the folder and run
-   `pythonw glassdock.py`.
-4. **Make it start automatically:** click the **gear** at the right end of the dock and choose **Start with Windows**.
-5. **Set up your apps:** on first run, the dock pins File Explorer, Edge, Chrome and your old taskbar's pins.
-   To pin anything else, open the app, right-click its icon on the dock and choose **Pin to dock**.
+No git? On this GitHub page, click **Code → Download ZIP** and extract it instead.
+
+**2. Start one of the versions.** The Windows taskbar hides and the dock appears.
+
+- **Python:** install Python 3.10 or newer from [python.org](https://www.python.org/downloads/windows/) or the Microsoft
+  Store. On python.org's installer, tick **Add python.exe to PATH**. You don't need any extra packages. Then double-click
+  **Start GlassDock.pyw**. If that opens the file in an editor instead, open a terminal in the folder and run
+  `pythonw glassdock.py`.
+- **Rust:** install [Rust](https://rustup.rs) (about 1 GB; Visual Studio isn't needed). In a terminal:
+
+  ```powershell
+  winget install Rustlang.Rustup
+  ```
+
+  and then, in a new one:
+
+  ```powershell
+  rustup default stable-x86_64-pc-windows-gnu
+  ```
+
+  Then double-click **rust\build.cmd**. It builds **GlassDock.exe** in about two minutes and puts it in the main folder;
+  double-click that. Once it's built you can remove Rust again (`rustup self uninstall`), or copy `GlassDock.exe` to
+  another Windows 11 PC.
+
+**3. Make it start automatically:** click the **gear** at the right end of the dock and choose **Start with Windows**.
+
+**4. Set up your apps:** on first run, the dock pins File Explorer, Edge, Chrome and your old taskbar's pins. To pin
+anything else, open the app, right-click its icon on the dock and choose **Pin to dock**.
 
 **Needs:** Windows 11. The rounded live glass uses Windows 11's graphics engine; if it isn't available, the dock
 uses a plainer blur with smaller corners. Touchpad corner taps need a precision touchpad (most Windows laptops have one).
@@ -69,12 +107,12 @@ uses a plainer blur with smaller corners. Touchpad corner taps need a precision 
 
 | What | How |
 |---|---|
-| Start (or restart) | Double-click **Start GlassDock.pyw** |
+| Start (or restart) | Double-click **GlassDock.exe** or **Start GlassDock.pyw** |
 | Stop, and bring back the Windows taskbar | Double-click **Stop GlassDock.cmd**, or right-click the dock, then **Quit dock** |
-| Start automatically when you sign in | Click the **gear**, then **Start with Windows**. In Windows' own start-up list (Settings → Apps → Startup) it's shown as "Python": leave that on |
+| Start automatically when you sign in | Click the **gear**, then **Start with Windows**. In Windows' own start-up list (Settings → Apps → Startup) it's shown as "GlassDock", or as "Python" for the Python version: leave that on |
 
-If the dock ever crashes or is force-closed, Windows brings its own taskbar back by itself.
-**Stop GlassDock.cmd** also works when the dock is frozen.
+If the dock ever crashes, it brings the Windows taskbar back first. The Rust version then starts itself again, unless it
+had only just started. If the dock is frozen, or was ended in Task Manager, **Stop GlassDock.cmd** brings the taskbar back.
 
 ## What's on the dock
 
@@ -214,8 +252,8 @@ It costs nothing while you aren't touching the touchpad.
 
 - **Volume:** put one finger in a top corner and slide along the top edge. Toward the right is louder, toward the
   left is quieter, and Windows' volume flyout shows the level.
-- **Brightness:** the same along the bottom edge. Toward the right is brighter. The first slide after a while takes
-  about a second to start changing.
+- **Brightness:** the same along the bottom edge. Toward the right is brighter. In the Python version, the first slide after
+  a while takes about a second to start changing.
 
 You can slide back and forth until you lift your finger; sliding across most of the pad goes from 0 to 100%. The
 slide has to start in a corner, so moving the pointer near an edge doesn't change anything (the pointer still moves
@@ -260,26 +298,30 @@ Each pin can be `{"name": ..., "aumid": ...}` (an app ID, as `Get-StartApps` in 
 
 ## Memory and battery
 
-Measured on a 14" laptop with every feature on (December 2026):
+Measured on a 14" laptop with every feature on (December 2026), both versions the same way:
 
-| | GlassDock | For comparison |
-|---|---|---|
-| **Memory** (what Task Manager shows) | **about 15 MB** | Explorer, which runs the Windows taskbar, uses about 320 MB (the taskbar is only part of that) |
-| **CPU** | **about 1% of one core** (0.8–1.5%), a fraction of a percent of the whole processor | |
-| **Battery** | no measurable difference | |
+| | Rust | Python | For comparison |
+|---|---|---|---|
+| **Memory** (what Task Manager shows) | **about 9 MB** | **about 15 MB** | Explorer, which runs the Windows taskbar, uses about 320 MB (the taskbar is only part of that) |
+| **Processor**, dock out of sight | **0.3–0.4%** of one core | **0.6%** of one core | |
+| **Processor**, dock on screen | **0.7%** of one core | **0.9%** of one core | |
+| **Battery** | uses less than the Python version | no measurable difference | |
 
 Why it's light:
 
-- It only does work when something changes: the clock, the speed readout once a second, or you using the dock.
-  It never redraws while it's hidden.
+- It only does work when something changes: the clock, the speed readout once a second, or you using the dock. While it's
+  out of sight it draws nothing and asks Windows for less.
 - Touchpad corner taps cost nothing until you touch the touchpad.
-- The internet speed reads Windows' own traffic counters (under half a millisecond a second). The CPU and memory
+- The internet speed reads Windows' own traffic counters (about half a millisecond a second). The CPU and memory
   readout is two more small calls a second.
-- Brightness from the touchpad slide uses a small helper that starts on the first slide and closes 30 seconds after
-  the last one. Keep awake is one Windows call, not a running program.
-- Data counting adds a few numbers each second and saves once a minute.
-- No browser engine, no background service, no downloads. Python with the dock's code is about 8 MB of those 15; the rest is
-  icons, the glass and the dock's windows.
+- Keep awake is one Windows call, not a running program. Data counting adds a few numbers each second and saves once a
+  minute.
+- No browser engine, no background service, no downloads. Most of the processor time is Windows' own work, such as drawing,
+  which is the same in both versions. In the Python version, Python with the dock's code is about 8 MB of the memory.
+- Screen brightness is the one thing Windows is slow to change. The Rust version asks it directly; the Python version uses a
+  small helper (about 26 MB) while Quick Settings is open and for 30 seconds after a slide along the touchpad's bottom edge.
+
+To measure it on your PC, build the Rust version and run `python dev\measure.py`.
 
 ## Good to know
 
@@ -290,11 +332,11 @@ Why it's light:
   **^** area) are reused as-is.
 - Windows' own shortcuts still work: Win, Win+S, Win+A, Win+N, Win+X, Win+D, Win+Tab.
 - On a second monitor, the normal Windows taskbar stays.
-- To troubleshoot, run `python glassdock.py --state` while the dock is running, or `python glassdock.py --dump`.
-  The log is in `%APPDATA%\GlassDock\glassdock.log`.
+- To troubleshoot, run `python glassdock.py --state` or `.\GlassDock.exe --state` while the dock is running (either one shows
+  either version), or `--dump`. The log is in `%APPDATA%\GlassDock\glassdock.log`.
 - If an app you click doesn't come to the front, open a terminal in the GlassDock folder, start the dock this way
   and try again. The log then records each step of the switch (lines marked `[debug]`):
 
   ```powershell
-  $env:GLASSDOCK_DEBUG = '1'; pythonw glassdock.py
+  $env:GLASSDOCK_DEBUG = '1'; pythonw glassdock.py      # or .\GlassDock.exe
   ```

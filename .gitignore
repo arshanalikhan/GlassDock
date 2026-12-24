@@ -5,3 +5,5 @@ state.txt
 glassdock.log
 !docs/*.png
 rust/target/
+GlassDock.exe
+GlassDock.old.exe
