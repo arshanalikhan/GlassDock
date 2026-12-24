@@ -134,6 +134,7 @@ impl Dock {
         ));
         let (down, up) = self.sys.speed.get();
         out.push(format!("speed: down={down:.0} up={up:.0} bytes/s, shown as \"{}\" / \"{}\"", st.down, st.up));
+        out.push(format!("list: {}", self.panel().state()));
         if let Err(e) = fs::write(app_dir().join("state.txt"), out.join("\n") + "\n") {
             log!("could not write the state: {e}");
         }

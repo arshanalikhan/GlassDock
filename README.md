@@ -33,7 +33,9 @@ They download nothing, install nothing, and never go online.
 - **Live internet speed** (↓ download, ↑ upload) next to the Wi-Fi icon, which Windows doesn't have, and live **CPU and
   memory use** next to it.
 - **Data used on every network**, today, this month, the last 30 days and since the first day on record, even networks you're not on.
-- **Quick Settings switches** for Bluetooth, **Dark mode**, the **Microphone** and **Keep awake**.
+- **Wi-Fi and Bluetooth lists that drop down in place**: join a network or connect your headphones without leaving the
+  panel, which Windows always makes you do.
+- **Quick Settings switches** for **Dark mode**, the **Microphone** and **Keep awake**.
 - **Touchpad corner taps**: tap a corner of the touchpad once, twice or three times, or press and hold it, to open an
   app or run an action (play/pause, next track, mute, screenshot, lock…).
 - **Touchpad edge slides**: slide along the top edge for volume, along the bottom edge for brightness.
@@ -44,7 +46,7 @@ They download nothing, install nothing, and never go online.
 
 | | **Rust** | **Python** |
 |---|---|---|
-| What you run | one small program, `GlassDock.exe` (1.2 MB) | `Start GlassDock.pyw`, which runs `glassdock.py` |
+| What you run | one small program, `GlassDock.exe` (1.3 MB) | `Start GlassDock.pyw`, which runs `glassdock.py` |
 | What it needs | nothing (Rust, once, to build it) | Python 3.10 or newer |
 | Memory, as Task Manager shows it | about 9 MB | about 15 MB |
 | Processor, while the dock is out of sight | 0.3–0.4% of one core | 0.6% of one core |
@@ -141,14 +143,15 @@ had only just started. If the dock is frozen, or was ended in Task Manager, **St
 
 Click them for the glass Quick Settings panel:
 
+- **Wi-Fi** and **Bluetooth**, which drop down a list right there: [see below](#wi-fi-and-bluetooth-lists). If it was off,
+  the same click switches it on;
 - switches, lit when they're on, that work right in the panel:
-  - **Bluetooth**, like Windows' own tile;
   - **Dark mode**: switches Windows (and the dock, when its glass follows Windows) between dark and light;
   - **Microphone**: mutes and unmutes your mic (it shows a crossed-out mic while muted);
   - **Keep awake**: the PC and screen don't go to sleep while it's on, like PowerToys Awake. It switches off when
     the dock restarts;
-- tiles for Wi-Fi, Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus
-  **More**, which opens Windows' full panel. Bluetooth settings are in the status icons' right-click menu;
+- tiles for Airplane mode, Energy saver and Night light (each opens its Windows settings page), plus **More**, which
+  opens Windows' full panel;
 - live volume and brightness sliders (click the speaker to mute, or scroll over the panel);
 - data used **today**, **this month** and in the **last 30 days**, for all networks and for the network you're on;
 - battery status and a settings button.
@@ -158,6 +161,30 @@ sound and power settings, data usage, and the internet speed options. Hovering o
 used, the volume and the battery.
 
 <br clear="right">
+
+### Wi-Fi and Bluetooth lists
+
+<img src="docs/wifi_list.png" alt="The Wi-Fi list, dropped down in Quick Settings, with a password being typed" width="300"> <img src="docs/bluetooth_list.png" alt="The Bluetooth list with connected headphones" width="300">
+
+Click the **Wi-Fi** or **Bluetooth** tile, and its list drops down over the other tiles. The switch at the top turns it on or
+off. Click the tile again, or anywhere else in the panel, to close the list.
+
+**Wi-Fi** shows the networks around you: the one you're on, then the ones you've joined before, then the rest.
+
+- Click a network to join it. A new one asks for its password right there; the eye shows what you've typed.
+- To leave the one you're on, point at it and click **Disconnect**. (Only that button does it, so you can't do it by
+  accident.)
+- A network that wants a user name, as many offices and universities have, opens Windows' own list for that.
+- If it says that Windows shows networks only while Location is on: that's a Windows rule for every app. The link below it
+  opens the right page.
+
+**Bluetooth** shows your paired devices, with the battery level if a device reports one.
+
+- Click headphones or a speaker to connect them. The tile then shows their name.
+- Mice, keyboards and phones connect by themselves, so for those the list only shows whether they are.
+- **Pair a new device** opens Windows' pairing window.
+
+Passwords go straight to Windows, which keeps them as it does for its own list. The dock doesn't store or log them.
 
 ### CPU and memory use
 

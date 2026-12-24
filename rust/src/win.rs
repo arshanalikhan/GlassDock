@@ -286,6 +286,25 @@ pub fn key_down(vk: i32) -> bool {
     unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
 }
 
+/// The text on the clipboard.
+pub fn clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        OpenClipboard(HWND::default()).ok()?;
+        let text = GetClipboardData(13).ok().and_then(|h| {
+            // (13: Unicode text)
+            let m = HGLOBAL(h.0);
+            let p = GlobalLock(m) as *const u16;
+            let text = (!p.is_null()).then(|| from_wide(std::slice::from_raw_parts(p, GlobalSize(m) / 2)));
+            let _ = GlobalUnlock(m);
+            text
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 /// Milliseconds since the last mouse, touchpad or key input.
 pub fn idle_ms() -> u32 {
     let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };

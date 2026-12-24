@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -12,10 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::brightness::{Brightness, Level};
 use crate::dock::*;
 use crate::draw::draw_panel;
+use crate::dropdown::{Dropdown, Part, Radios, Then, Which};
 use crate::gfx::{font, Canvas, Face, Surface};
 use crate::glass::Backdrop;
 use crate::log;
-use crate::sysinfo::{battery_glyph, bluetooth_on, bluetooth_radio, shown_net, volume_glyph, Net};
+use crate::sysinfo::{battery_glyph, shown_net, volume_glyph, Net};
 use crate::theme::{dark_mode_on, set_dark_mode, Theme};
 use crate::usage::format_bytes;
 use crate::win::*;
@@ -33,7 +34,8 @@ enum Tile {
     More,
 }
 
-/// Tile, icon, label, and the settings page it opens. Tiles without a page switch something here and the panel stays open.
+/// Tile, icon, label, and the settings page it opens. Tiles without a page switch something here and the panel stays open, and
+/// so do Wi-Fi and Bluetooth: they open a list (their page is for a PC that has neither).
 const TILES: [(Tile, &str, &str, &str); 9] = [
     (Tile::Wifi, "\u{E701}", "Wi-Fi", "ms-settings:network-wifi"),
     (Tile::Bluetooth, "\u{E702}", "Bluetooth", "ms-settings:bluetooth"),
@@ -60,6 +62,8 @@ enum Spot {
     Icon(Slider),
     Track(Slider),
     Gear,
+    /// The list that has dropped down from a tile.
+    List(Part),
 }
 
 pub struct QuickPanel {
@@ -78,18 +82,14 @@ pub struct QuickPanel {
     surface: RefCell<Option<Surface>>,
     brightness: RefCell<Option<Brightness>>,
     brightness_sent: Cell<f64>,
-    /// 1 on, 0 off, -1 no Bluetooth. A switch runs on another thread, hence the atomics.
-    bluetooth: Arc<AtomicI8>,
-    bluetooth_busy: Arc<AtomicBool>,
+    radios: Arc<Radios>,
+    list: Dropdown,
+    sliding: Cell<bool>,
     dark: Cell<bool>,
     x: Cell<i32>,
     y: Cell<i32>,
     w: Cell<i32>,
     h: Cell<i32>,
-}
-
-fn radio(on: Option<bool>) -> i8 {
-    on.map_or(-1, i8::from)
 }
 
 impl QuickPanel {
@@ -99,6 +99,7 @@ impl QuickPanel {
         let hwnd = d.window(CLS_PANEL, "GlassDock quick settings", ex, body);
         style_window(hwnd);
         d.own.borrow_mut().extend([body, hwnd]);
+        let radios = Arc::new(Radios::new());
         QuickPanel {
             body,
             hwnd,
@@ -113,8 +114,9 @@ impl QuickPanel {
             surface: RefCell::new(None),
             brightness: RefCell::new(None),
             brightness_sent: Cell::new(0.0),
-            bluetooth: Arc::new(AtomicI8::new(-1)),
-            bluetooth_busy: Arc::default(),
+            list: Dropdown::new(hwnd, radios.clone()),
+            sliding: Cell::new(false),
+            radios,
             dark: Cell::new(false),
             x: Cell::new(0),
             y: Cell::new(0),
@@ -125,6 +127,23 @@ impl QuickPanel {
 
     pub fn live(&self) -> bool {
         self.glass.is_some()
+    }
+
+    /// For `--state`: the open list, its rows, the characters typed in it, and the switches.
+    pub fn state(&self) -> String {
+        let open = match self.list.open_for() {
+            Some(Which::Wifi) => "wifi",
+            Some(Which::Bluetooth) => "bt",
+            None => "-",
+        };
+        let (rows, asks, typed) = self.list.state();
+        let on = |r: i8| ["None", "False", "True"][(r + 1) as usize];
+        format!(
+            "{open} rows={rows} asks={asks:?} typed={} radios={{'wifi': {}, 'bt': {}}}",
+            typed.map_or("None".into(), |n| n.to_string()),
+            on(self.radios.wifi.load(Ordering::Relaxed)),
+            on(self.radios.bluetooth.load(Ordering::Relaxed))
+        )
     }
 
     // ---------------------------------------------------------------------------------------- show and hide
@@ -143,7 +162,10 @@ impl QuickPanel {
         d.sys.poll_network();
         d.sys.poll_mic();
         self.dark.set(dark_mode_on());
-        self.read_bluetooth();
+        if d.sys.get().net == Net::Wifi {
+            self.radios.wifi.store(1, Ordering::Relaxed);
+        }
+        self.read_radios();
         if self.brightness.borrow().is_none() {
             *self.brightness.borrow_mut() = Some(Brightness::open(self.hwnd));
         }
@@ -168,6 +190,8 @@ impl QuickPanel {
         if let Some(d) = dock() {
             kill_timer(d.hwnd.get(), T_PANEL);
         }
+        self.take_keys(false);
+        self.list.close_at_once();
         show(self.hwnd, SW_HIDE);
         show(self.body, SW_HIDE);
         if self.drag.take().is_some() {
@@ -178,8 +202,33 @@ impl QuickPanel {
         *self.brightness.borrow_mut() = None;
     }
 
-    /// Close on a click anywhere outside the panel and the dock's status icons.
+    /// Keyboard focus, while a Wi-Fi password is being typed. The rest of the time the panel leaves it with your app.
+    fn take_keys(&self, take: bool) {
+        let Some(d) = dock() else { return };
+        if take {
+            d.note_click_from();
+            set_noactivate(self.hwnd, false);
+            if !set_foreground(self.hwnd) || foreground() != self.hwnd {
+                send_empty_input();
+                set_foreground(self.hwnd);
+            }
+        } else if ex_style(self.hwnd) & WS_EX_NOACTIVATE.0 == 0 {
+            set_noactivate(self.hwnd, true);
+            if foreground() == self.hwnd {
+                d.give_back_focus(0);
+            }
+        }
+    }
+
+    /// Every 30 ms: slide the open list, and close the panel on a click anywhere outside it and the dock's status icons.
     pub fn watch(&self) {
+        if self.list.step() {
+            self.render();
+        } else if self.sliding.replace(false) {
+            if let Some(d) = dock() {
+                set_timer(d.hwnd.get(), T_PANEL, 30);
+            }
+        }
         // both keys are asked every time, so a click quicker than the timer is still seen
         let (left, right) = (key_pressed(1), key_pressed(2));
         if !self.visible.get() || !(left || right) || self.drag.get().is_some() {
@@ -243,6 +292,9 @@ impl QuickPanel {
     fn hit(&self, x: i32, y: i32) -> Option<Spot> {
         let s = dock()?.s();
         let (x, y) = (x as f32, y as f32);
+        if let Some(part) = self.list.hit(x, y) {
+            return Some(Spot::List(part));
+        }
         let spots = self.spots.borrow();
         let hit = |(spot, r): &&(Spot, [f32; 4])| {
             let more = if matches!(spot, Spot::Track(_)) { 10.0 * s } else { 0.0 }; // a slider is easier to grab at its ends
@@ -272,10 +324,21 @@ impl QuickPanel {
         let c = &surface.c;
         c.clear();
         draw_panel(c, &t, w as f32, h as f32, (h as f32 / 2.0).min(18.0 * s), s);
-        self.draw_tiles(d, c, &t, s);
+        self.draw_tiles(d, c, &t, s, |_| true);
         self.draw_sliders(d, c, &t, s);
         self.draw_data(d, c, &t, s);
         self.draw_footer(d, c, &t, s);
+        let on_list = match self.hover.get() {
+            Some(Spot::List(part)) => Some(part),
+            _ => None,
+        };
+        if let Some(open) = self.list.open_for() {
+            // the rest steps back, except the tile the list hangs from
+            let dim = (if t.light { 80.0 } else { 105.0 } * self.list.openness()) as u32;
+            c.fill_rrect(0.0, 0.0, w as f32, h as f32, (h as f32 / 2.0).min(18.0 * s), dim << 24 | if t.light { 0xFFFFFF } else { 0 });
+            self.draw_tiles(d, c, &t, s, |tile| Self::drops_down(tile) == Some(open));
+        }
+        self.list.draw(c, &t, s, on_list);
         surface.present(self.hwnd, self.x.get(), self.y.get());
     }
 
@@ -287,13 +350,13 @@ impl QuickPanel {
         }
     }
 
-    fn draw_tiles(&self, d: &Dock, c: &Canvas, t: &Theme, s: f32) {
+    fn draw_tiles(&self, d: &Dock, c: &Canvas, t: &Theme, s: f32, which: impl Fn(Tile) -> bool) {
         let (st, mic) = (d.sys.get(), d.sys.mic.get());
-        for (tile, glyph, label, _) in TILES {
+        for (tile, glyph, label, _) in TILES.into_iter().filter(|t| which(t.0)) {
             let (mut glyph, mut label) = (glyph, label.to_string());
             let on = match tile {
-                Tile::Wifi => st.net == Net::Wifi,
-                Tile::Bluetooth => self.bluetooth.load(Ordering::Relaxed) == 1,
+                Tile::Wifi => self.radios.wifi.load(Ordering::Relaxed) == 1,
+                Tile::Bluetooth => self.radios.bluetooth.load(Ordering::Relaxed) == 1,
                 Tile::Saver => st.battery.is_some_and(|b| b.saver),
                 Tile::Dark => self.dark.get(),
                 Tile::Mic => mic == Some(true),
@@ -302,7 +365,9 @@ impl QuickPanel {
             };
             match (tile, st.net, mic) {
                 (Tile::Wifi, Net::Wifi, _) if !st.ssid.is_empty() => label = shown_net(&st.ssid),
-                (Tile::Wifi, Net::Ethernet, _) => label = "Ethernet".into(),
+                (Tile::Wifi, Net::Ethernet, _) if !on => label = "Ethernet".into(),
+                (Tile::Wifi, net, _) if on && net != Net::Wifi => label = "Not connected".into(),
+                (Tile::Bluetooth, ..) if on && !self.radios.device().is_empty() => label = self.radios.device(),
                 (Tile::Mic, _, Some(false)) => {
                     label = "Mic muted".into();
                     glyph = "\u{F781}"; // a microphone crossed out
@@ -328,6 +393,10 @@ impl QuickPanel {
             };
             c.text(glyph, font(Face::Icon, 17.0 * s), color, x, y + 9.0 * s, w, 24.0 * s);
             c.text_at(&label, font(Face::Ui, 11.5 * s), color, x + 6.0 * s, y + 37.0 * s, w - 12.0 * s, 20.0 * s, 1, 1, true);
+            if let Some(which) = Self::drops_down(tile) {
+                let arrow = if self.list.open_for() == Some(which) { "\u{E70E}" } else { "\u{E70D}" };
+                c.text(arrow, font(Face::Icon, 9.0 * s), color, x + w - 24.0 * s, y + 6.0 * s, 18.0 * s, 16.0 * s);
+            }
         }
     }
 
@@ -448,10 +517,72 @@ impl QuickPanel {
         self.render();
     }
 
+    fn drops_down(tile: Tile) -> Option<Which> {
+        match tile {
+            Tile::Wifi => Some(Which::Wifi),
+            Tile::Bluetooth => Some(Which::Bluetooth),
+            _ => None,
+        }
+    }
+
+    /// A click on Wi-Fi or Bluetooth: open its list, or close it. If it was off, that switches it on too. False if this PC has
+    /// no such thing.
+    fn open_list(&self, which: Which) -> bool {
+        let radio = if which == Which::Wifi { &self.radios.wifi } else { &self.radios.bluetooth };
+        let on = radio.load(Ordering::Relaxed);
+        if on < 0 {
+            return false;
+        }
+        if self.list.open_for() == Some(which) {
+            self.close_list();
+            return true;
+        }
+        self.take_keys(false);
+        self.list.open(which);
+        if on == 0 {
+            self.list.switch(true);
+        }
+        self.slide_list();
+        true
+    }
+
+    fn close_list(&self) {
+        if self.list.open_for().is_some() {
+            self.take_keys(false);
+            self.list.close();
+            self.slide_list();
+        }
+    }
+
+    fn slide_list(&self) {
+        if let Some(d) = dock() {
+            self.sliding.set(true);
+            set_timer(d.hwnd.get(), T_PANEL, 15); // quicker while it slides
+        }
+        self.render();
+    }
+
+    /// Do what a click or a key in the list asks for.
+    fn after(&self, then: Then) {
+        match then {
+            Then::Nothing => {}
+            Then::TakeKeys => self.take_keys(true),
+            Then::LeaveKeys => self.take_keys(false),
+            Then::Open(what) => {
+                self.hide();
+                shell_open(what, None);
+                return;
+            }
+        }
+        self.render();
+    }
+
     fn use_tile(&self, d: &Dock, tile: Tile, page: &str) {
+        if Self::drops_down(tile).is_some_and(|which| self.open_list(which)) {
+            return;
+        }
         let word = |on: bool, yes: &'static str, no: &'static str| if on { yes } else { no };
         match tile {
-            Tile::Bluetooth if self.bluetooth.load(Ordering::Relaxed) >= 0 => return self.switch_bluetooth(),
             Tile::Mic => {
                 if let Some(on) = d.sys.mic.get() {
                     d.sys.set_mic(!on);
@@ -479,42 +610,23 @@ impl QuickPanel {
         self.render();
     }
 
-    /// Read the radio off this thread, since that can take a moment; the tile shows the last known state meanwhile.
-    fn read_bluetooth(&self) {
-        let (state, busy, h) = (self.bluetooth.clone(), self.bluetooth_busy.clone(), self.hwnd);
-        if busy.load(Ordering::Relaxed) {
-            return;
-        }
+    /// Read whether Wi-Fi and Bluetooth are on off this thread, since that can take a moment; the tiles show the last known
+    /// state meanwhile.
+    fn read_radios(&self) {
+        let (radios, h) = (self.radios.clone(), self.hwnd);
         std::thread::spawn(move || {
-            let on = radio(bluetooth_on());
-            if !busy.load(Ordering::Relaxed) && state.swap(on, Ordering::Relaxed) != on {
+            if radios.read() {
                 post(h, WM_APP_PANEL, 0, 0);
             }
         });
     }
 
-    /// Switch the radio, like Windows' own tile. The panel stays open and shows the new state.
-    fn switch_bluetooth(&self) {
-        if self.bluetooth_busy.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let want = self.bluetooth.load(Ordering::Relaxed) != 1;
-        self.bluetooth.store(want as i8, Ordering::Relaxed);
-        self.render();
-        let (state, busy, h) = (self.bluetooth.clone(), self.bluetooth_busy.clone(), self.hwnd);
-        std::thread::spawn(move || {
-            let got = bluetooth_radio(Some(want));
-            if got != Some(want) {
-                log!("bluetooth: asked for {}, Windows says {got:?}", if want { "on" } else { "off" });
-            }
-            state.store(radio(got.or_else(bluetooth_on)), Ordering::Relaxed);
-            busy.store(false, Ordering::Relaxed);
-            post(h, WM_APP_PANEL, 0, 0);
-        });
-    }
-
     fn click(&self, d: &Dock, spot: Spot) {
         match spot {
+            Spot::List(part) => {
+                let then = self.list.click(part);
+                self.after(then);
+            }
             Spot::Icon(Slider::Volume) => {
                 d.sys.set_mute(!d.sys.get().muted);
                 d.request_render();
@@ -535,7 +647,11 @@ impl QuickPanel {
     pub fn on_msg(&self, d: &Dock, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         let (x, y) = (lo(lp), hi(lp));
         match msg {
-            WM_MOUSEACTIVATE => return Some(MA_NOT_ACTIVATED),
+            WM_MOUSEACTIVATE => return Some(if self.list.typing() { MA_ACTIVATED } else { MA_NOT_ACTIVATED }),
+            WM_CHAR if self.list.typing() => {
+                let then = self.list.key(char::from_u32(wp as u32).unwrap_or('\0'));
+                self.after(then);
+            }
             WM_APP_PANEL => {
                 if self.visible.get() {
                     self.render();
@@ -560,14 +676,20 @@ impl QuickPanel {
                     self.render();
                 }
             }
-            WM_LBUTTONDOWN => match self.hit(x, y) {
-                Some(Spot::Track(which)) => {
+            WM_LBUTTONDOWN => {
+                let at = self.hit(x, y);
+                // a click anywhere else closes the open list (a click on the tiles that have one does that itself)
+                if !matches!(at, Some(Spot::List(_) | Spot::Tile(Tile::Wifi | Tile::Bluetooth))) {
+                    self.close_list();
+                }
+                if let Some(Spot::Track(which)) = at {
                     self.drag.set(Some(which));
                     unsafe { SetCapture(hw(self.hwnd)) };
                     self.slide(d, which, x);
+                } else {
+                    self.press.set(at);
                 }
-                at => self.press.set(at),
-            },
+            }
             WM_LBUTTONUP => {
                 if let Some(which) = self.drag.take() {
                     unsafe {
@@ -582,6 +704,10 @@ impl QuickPanel {
                 if let Some(spot) = at.filter(|_| at == pressed) {
                     self.click(d, spot);
                 }
+            }
+            WM_MOUSEWHEEL if matches!(self.hover.get(), Some(Spot::List(_))) => {
+                self.list.wheel(hi(wp as isize) > 0);
+                self.render();
             }
             WM_MOUSEWHEEL => {
                 if let Some(v) = d.sys.get().volume {

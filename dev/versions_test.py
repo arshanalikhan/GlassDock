@@ -644,6 +644,50 @@ def t_panel(a, b, c):
         time.sleep(2.5)       # Windows' own volume pop-up covers part of the dock meanwhile
 
 
+def t_lists(a, b, c):
+    """The Wi-Fi and Bluetooth lists in Quick Settings. It never joins, leaves or switches anything."""
+    A = a.wins[0]
+    front(a.on_dock, A)
+    k = State().h / 50.0
+
+    def info():
+        m = re.search(r"^list: (\S+) rows=(\d+) asks=\[(.*?)\] typed=(\S+) radios=(.*)$", State().text, re.M)
+        return m.group(1), int(m.group(2)), [int(i) for i in m.group(3).split(', ') if i], m.group(4), m.group(5)
+    click_dock('status')
+    p = wait_for(lambda: shown('GlassDockPanel'), 1.5)
+    time.sleep(0.5)
+    l, t, r, bt = rect(p)
+    if "'wifi': True" not in info()[4]:
+        return check('(Wi-Fi is off or missing: its list was not tested)', True)
+    click(l + 66 * k, t + 60 * k)
+    check('click Wi-Fi: a list drops down with the networks around you', wait_for(lambda: info()[0] == 'wifi' and info()[1], 5), str(info()))
+    time.sleep(3)                                                    # until it has looked around
+    if 'net=wifi' in State().text:
+        click(l + 120 * k, t + (88 + 44 + 19) * k)
+        time.sleep(0.8)
+        check('  ...a click on the network you are on changes nothing', 'net=wifi' in State().text and info()[3] == 'None', str(info()))
+    row = next((i for i in info()[2] if i < 5), None)
+    if row is not None:
+        click(l + 120 * k, t + (88 + 44 + 19 + 38 * row) * k)
+        check('  ...a new network asks for its password, and the keyboard goes there', wait_for(lambda: info()[3] == '0' and fg() != A, 1),
+              '%s, %s' % (info(), desc(fg())))
+        keys(0x58)
+        keys(0x59)
+        check('  ...typing works', wait_for(lambda: info()[3] == '2', 1), str(info()))
+        keys(0x08)
+        check('  ...and Backspace', wait_for(lambda: info()[3] == '1', 1), str(info()))
+        keys(0x1B)
+        check('  ...Escape: the box closes, the keyboard goes back to your app', wait_for(lambda: info()[3] == 'None' and fg() == A, 1), desc(fg()))
+    click(l + 200 * k, bt - 26 * k)
+    check('a click elsewhere closes the list, not the panel', wait_for(lambda: info()[0] == '-', 1) and shown('GlassDockPanel'), str(info()))
+    if "'bt': True" in info()[4]:
+        click(l + 176 * k, t + 60 * k)
+        check('click Bluetooth: a list drops down', wait_for(lambda: info()[0] == 'bt', 2), str(info()))
+    click(x_of('sep1'), State().y + State().h // 2)
+    check('a click outside closes everything', wait_for(lambda: not shown('GlassDockPanel') and info()[0] == '-', 1), str(info()))
+    check('  ...focus still with your app', fg() == A, desc(fg()))
+
+
 def t_windows(a, b, c):
     """Windows' own panels, opened from the dock."""
     A = a.wins[0]
@@ -792,6 +836,7 @@ def t_switches(a, b, c):
 
 
 GROUPS = {'click': t_click, 'switch': t_switch, 'start': t_start, 'drag': t_drag, 'preview': t_preview, 'panel': t_panel,
+          'lists': t_lists,
           'windows': t_windows, 'hide': t_hide, 'menu': t_menu, 'launch': t_launch, 'switches': t_switches}
 
 

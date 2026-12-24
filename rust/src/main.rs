@@ -3,10 +3,12 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod bluetooth;
 mod brightness;
 mod config;
 mod dock;
 mod draw;
+mod dropdown;
 mod focus;
 mod gfx;
 mod glass;

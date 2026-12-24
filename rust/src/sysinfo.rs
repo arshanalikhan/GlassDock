@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Devices::Bluetooth::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -297,61 +296,6 @@ impl SysInfo {
         let mut st = self.st.borrow_mut();
         (st.net, st.ssid, st.signal, st.internet) = (n.net, n.ssid, n.signal, n.internet);
     }
-}
-
-// ------------------------------------------------------------------------------------------------ Bluetooth
-
-/// Bluetooth radio: on, off, or None if this PC has none. Instant.
-pub fn bluetooth_on() -> Option<bool> {
-    unsafe {
-        let p = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
-        let mut radio = HANDLE::default();
-        match BluetoothFindFirstRadio(&p, &mut radio) {
-            Ok(find) => {
-                let on = BluetoothIsConnectable(radio).as_bool();
-                let _ = CloseHandle(radio);
-                let _ = BluetoothFindRadioClose(find);
-                Some(on)
-            }
-            // no radio listed: either no Bluetooth at all, or it's switched off (Windows' radio list still has it)
-            Err(_) => bluetooth_radio(None).filter(|on| !on),
-        }
-    }
-}
-
-/// Switch the Bluetooth radio, like Windows' own tile, or only read it (None). Returns its state after. It can take a
-/// moment, so call it off the UI thread when switching.
-pub fn bluetooth_radio(want: Option<bool>) -> Option<bool> {
-    use windows::Devices::Radios::*;
-    let find = || -> windows::core::Result<Option<Radio>> {
-        for r in Radio::GetRadiosAsync()?.get()? {
-            if r.Kind()? == RadioKind::Bluetooth {
-                return Ok(Some(r));
-            }
-        }
-        Ok(None)
-    };
-    let run = move || -> windows::core::Result<Option<bool>> {
-        let Some(r) = find()? else { return Ok(None) };
-        if let Some(on) = want {
-            if Radio::RequestAccessAsync()?.get()? != RadioAccessStatus::Allowed {
-                crate::log!("bluetooth: Windows didn't allow switching the radio");
-                return Ok(None);
-            }
-            r.SetStateAsync(if on { RadioState::On } else { RadioState::Off })?.get()?;
-        }
-        Ok(find()?.map(|r| r.State()).transpose()?.map(|s| s == RadioState::On))
-    };
-    // the wait can't happen on the UI thread itself, so do it on another one
-    std::thread::spawn(move || {
-        run().unwrap_or_else(|e| {
-            crate::log!("bluetooth: {e}");
-            None
-        })
-    })
-    .join()
-    .ok()
-    .flatten()
 }
 
 // ------------------------------------------------------------------------------------------------ texts and glyphs

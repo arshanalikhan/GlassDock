@@ -22,6 +22,7 @@ import faulthandler
 import json
 import math
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -326,6 +327,25 @@ GetLastInputInfo = fn(user32, 'GetLastInputInfo', BOOL, POINTER(LASTINPUTINFO))
 GetTickCount = fn(kernel32, 'GetTickCount', DWORD)
 
 
+def clipboard_text():
+    """The text on the clipboard, or ''."""
+    if not user32.OpenClipboard(None):
+        return ''
+    try:
+        user32.GetClipboardData.restype = c_void_p
+        kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = c_void_p, [c_void_p]
+        kernel32.GlobalUnlock.argtypes = [c_void_p]
+        h = user32.GetClipboardData(13)          # CF_UNICODETEXT
+        p = kernel32.GlobalLock(h) if h else None
+        if not p:
+            return ''
+        text = ctypes.wstring_at(p)
+        kernel32.GlobalUnlock(h)
+        return text
+    finally:
+        user32.CloseClipboard()
+
+
 def idle_ms():
     """Milliseconds since the last mouse, touchpad or key input."""
     i = LASTINPUTINFO(sizeof(LASTINPUTINFO), 0)
@@ -448,6 +468,7 @@ WM_MOUSEWHEEL = 0x020A
 WM_CAPTURECHANGED = 0x0215
 WM_POINTERACTIVATE = 0x024B
 WM_MOUSELEAVE = 0x02A3
+WM_CHAR = 0x0102
 WM_DPICHANGED = 0x02E0
 WM_APP = 0x8000
 WM_APPBAR = WM_APP + 1
@@ -2430,9 +2451,13 @@ class _BT_FIND_RADIO_PARAMS(Structure):
     _fields_ = [('dwSize', DWORD)]
 
 
+_has_bluetooth = False
+
+
 def bluetooth_on():
     """True if the Bluetooth radio is on, False if it's off, None if this PC has no Bluetooth. Asks Windows'
     Bluetooth API (instant): an off radio either isn't listed or doesn't accept connections."""
+    global _has_bluetooth
     try:
         bt = ctypes.WinDLL('BluetoothApis')
     except OSError:
@@ -2445,8 +2470,12 @@ def bluetooth_on():
     radio = HANDLE()
     find = bt.BluetoothFindFirstRadio(byref(p), byref(radio))
     if not find:
-        # no radio listed: either no Bluetooth at all, or it's switched off (then Windows' radio list still has it)
-        return False if bluetooth_switch('state') in ('off', 'disabled') else None
+        # no radio listed: either no Bluetooth at all, or it's switched off (then Windows' other list still has it;
+        # asking that takes a second, so once is enough)
+        if not _has_bluetooth:
+            _has_bluetooth = radio_switch('Bluetooth', 'state') in ('on', 'off', 'disabled')
+        return False if _has_bluetooth else None
+    _has_bluetooth = True
     try:
         return bool(bt.BluetoothIsConnectable(radio))
     finally:
@@ -2454,19 +2483,371 @@ def bluetooth_on():
         bt.BluetoothFindRadioClose(find)
 
 
-def bluetooth_switch(want):
-    """Turn the Bluetooth radio 'on' or 'off' (or just read its 'state') with Windows' radio API, through
-    dev\\bt_radio.ps1, like Windows' own Bluetooth tile. Returns the state after ('on', 'off', ...), or None.
-    Takes about a second, so call it off the UI thread."""
+def radio_switch(kind, want):
+    """Turn a radio ('Bluetooth' or 'WiFi') 'on' or 'off', or just read its 'state', with Windows' radio API, through
+    dev\\bt_radio.ps1, like Windows' own tiles. Returns the state after ('on', 'off', ...), or None. Takes about a
+    second, so call it off the UI thread."""
     script = os.path.join(os.path.dirname(SCRIPT), 'dev', 'bt_radio.ps1')
     try:
-        out = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, want],
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, want, kind],
                              capture_output=True, text=True, timeout=30,
                              creationflags=0x08000000).stdout   # CREATE_NO_WINDOW
         return out.strip().splitlines()[-1] if out.strip() else None
     except Exception as e:
-        log('bluetooth %s failed:' % want, e)
+        log('%s %s failed:' % (kind, want), e)
         return None
+
+
+# ---------------------------------------------------------------- Wi-Fi networks around you
+
+class WLAN_AVAILABLE_NETWORK(Structure):
+    _fields_ = [('strProfileName', wt.WCHAR * 256), ('dot11Ssid', DOT11_SSID), ('dot11BssType', c_int),
+                ('uNumberOfBssids', c_ulong), ('bNetworkConnectable', BOOL), ('wlanNotConnectableReason', c_ulong),
+                ('uNumberOfPhyTypes', c_ulong), ('dot11PhyTypes', c_int * 8), ('bMorePhyTypes', BOOL),
+                ('wlanSignalQuality', c_ulong), ('bSecurityEnabled', BOOL), ('dot11DefaultAuthAlgorithm', c_int),
+                ('dot11DefaultCipherAlgorithm', c_int), ('dwFlags', DWORD), ('dwReserved', DWORD)]
+
+
+class WLAN_CONNECTION_PARAMETERS(Structure):
+    _fields_ = [('wlanConnectionMode', c_int), ('strProfile', wt.LPCWSTR), ('pDot11Ssid', POINTER(DOT11_SSID)),
+                ('pDesiredBssidList', c_void_p), ('dot11BssType', c_int), ('dwFlags', DWORD)]
+
+
+if wlanapi:
+    WlanCloseHandle = fn(wlanapi, 'WlanCloseHandle', DWORD, HANDLE, c_void_p)
+    WlanScan = fn(wlanapi, 'WlanScan', DWORD, HANDLE, POINTER(GUID), c_void_p, c_void_p, c_void_p)
+    WlanGetAvailableNetworkList = fn(wlanapi, 'WlanGetAvailableNetworkList', DWORD, HANDLE, POINTER(GUID), DWORD,
+                                     c_void_p, POINTER(c_void_p))
+    WlanConnect = fn(wlanapi, 'WlanConnect', DWORD, HANDLE, POINTER(GUID), POINTER(WLAN_CONNECTION_PARAMETERS), c_void_p)
+    WlanDisconnect = fn(wlanapi, 'WlanDisconnect', DWORD, HANDLE, POINTER(GUID), c_void_p)
+    WlanSetProfile = fn(wlanapi, 'WlanSetProfile', DWORD, HANDLE, POINTER(GUID), DWORD, wt.LPCWSTR, wt.LPCWSTR, BOOL,
+                        c_void_p, POINTER(DWORD))
+    WlanDeleteProfile = fn(wlanapi, 'WlanDeleteProfile', DWORD, HANDLE, POINTER(GUID), wt.LPCWSTR, c_void_p)
+
+
+class NotAllowed(Exception):
+    """Windows gives the list of networks only to apps that may know where you are."""
+
+
+class Nearby:
+    """A Wi-Fi network in range. lock: 'open', 'password' (WPA2 or WPA3 Personal), or 'account' (a user name, a
+    certificate...: only Windows can ask for that). profile: the name Windows saved it under, or ''."""
+
+    def __init__(self, ssid, signal, lock, auth, profile, connected):
+        self.ssid, self.name = ssid, ssid.decode('utf-8', 'replace')
+        self.signal, self.lock, self.auth, self.profile, self.connected = signal, lock, auth, profile, connected
+
+
+class Wlan:
+    """The Wi-Fi adapter: whether it's on, the networks in range, joining and leaving one. Windows can take its time to
+    answer, so this is only used from threads other than the dock's own."""
+
+    def __init__(self):
+        self.h = None
+        if wlanapi:
+            h, v = HANDLE(), DWORD()
+            if WlanOpenHandle(2, None, byref(v), byref(h)) == 0:
+                self.h = h
+
+    def close(self):
+        if self.h:
+            WlanCloseHandle(self.h, None)
+            self.h = None
+
+    def adapter(self):
+        """(id, state) of the adapter in use: the connected one (state 1), or else the first. (None, None) without one."""
+        plist = POINTER(WLAN_INTERFACE_INFO_LIST)()
+        if not self.h or WlanEnumInterfaces(self.h, None, byref(plist)) != 0 or not plist:
+            return None, None
+        try:
+            base = ctypes.addressof(plist.contents) + WLAN_INTERFACE_INFO_LIST.InterfaceInfo.offset
+            every = [WLAN_INTERFACE_INFO.from_buffer_copy(ctypes.string_at(base + i * sizeof(WLAN_INTERFACE_INFO),
+                                                                            sizeof(WLAN_INTERFACE_INFO)))
+                     for i in range(plist.contents.dwNumberOfItems)]
+        finally:
+            WlanFreeMemory(plist)
+        it = next((i for i in every if i.isState == 1), every[0] if every else None)
+        return (it.InterfaceGuid, it.isState) if it else (None, None)
+
+    def query(self, opcode, read):
+        """Ask the adapter something; `read` gets the address of the answer."""
+        g, _ = self.adapter()
+        size, data, vt_ = DWORD(), c_void_p(), c_int()
+        if g is None or WlanQueryInterface(self.h, byref(g), opcode, None, byref(size), byref(data), byref(vt_)) != 0 \
+                or not data:
+            return None
+        try:
+            return read(data.value)
+        finally:
+            WlanFreeMemory(data)
+
+    def switched_on(self):
+        """Wi-Fi is switched on, or None without a Wi-Fi adapter."""
+        def read(p):                          # how many radios, then (index, software switch, hardware switch) of each
+            n = c_ulong.from_address(p).value
+            return any(tuple((c_ulong * 3).from_address(p + 4 + 12 * i))[1:] == (1, 1) for i in range(min(n, 64)))
+        return self.query(4, read)
+
+    def scan(self):
+        """Have the adapter look around. It takes about four seconds; `nearby` then knows more."""
+        g, _ = self.adapter()
+        if g is not None:
+            WlanScan(self.h, byref(g), None, None, None)
+
+    def nearby(self):
+        """The networks in range, each once: the one you're on, then the ones you've joined before, then the rest,
+        strongest first."""
+        g, _ = self.adapter()
+        p = c_void_p()
+        r = WlanGetAvailableNetworkList(self.h, byref(g), 0, None, byref(p)) if g is not None else 1
+        if r == 5:                            # access denied
+            raise NotAllowed()
+        if r != 0 or not p:
+            return []
+        out = {}
+        try:
+            size = sizeof(WLAN_AVAILABLE_NETWORK)
+            for i in range(c_ulong.from_address(p.value).value):
+                n = WLAN_AVAILABLE_NETWORK.from_buffer_copy(ctypes.string_at(p.value + 8 + i * size, size))
+                ssid = bytes(n.dot11Ssid.ucSSID[:min(32, n.dot11Ssid.uSSIDLength)])
+                if not ssid:
+                    continue                  # it hides its name
+                auth = n.dot11DefaultAuthAlgorithm
+                lock = 'open' if not n.bSecurityEnabled or auth == 10 else 'password' if auth in (4, 7, 9) else 'account'
+                new = Nearby(ssid, min(100, n.wlanSignalQuality), lock, auth, n.strProfileName, bool(n.dwFlags & 1))
+                # Windows lists a network twice when you've saved it: once by itself, once with its profile
+                old = out.setdefault(ssid, new)
+                old.signal = max(old.signal, new.signal)
+                old.connected = old.connected or new.connected
+                old.profile = old.profile or new.profile
+        finally:
+            WlanFreeMemory(p)
+        return sorted(out.values(), key=lambda n: (not n.connected, not n.profile, -n.signal))
+
+    def join(self, n, password=None):
+        """Start joining a network; `password` for one you haven't joined before. Returns what's wrong, or None."""
+        g, _ = self.adapter()
+        if g is None:
+            return 'no Wi-Fi adapter'
+        profile = n.profile
+        if password is not None or (not profile and n.auth == 10):
+            wrong = self.save(g, n, password)
+            if wrong:
+                return wrong
+            profile = n.name
+        ssid = DOT11_SSID(len(n.ssid), (c_ubyte * 32)(*n.ssid))
+        # with its saved profile (0), or as an open network that isn't saved (3); 1: a normal access point
+        how = WLAN_CONNECTION_PARAMETERS(0 if profile else 3, profile or None, None if profile else ctypes.pointer(ssid),
+                                         None, 1, 0)
+        r = WlanConnect(self.h, byref(g), byref(how), None)
+        return 'Windows error %d' % r if r else None
+
+    def joining(self, n):
+        """'joined', 'failed' (off Wi-Fi, or back on another network) or 'trying'."""
+        state = self.adapter()[1]
+        if state == 1:
+            def read(p):
+                a = WLAN_CONNECTION_ATTRIBUTES.from_address(p).wlanAssociationAttributes.dot11Ssid
+                return bytes(a.ucSSID[:min(32, a.uSSIDLength)])
+            return 'joined' if self.query(7, read) == n.ssid else 'failed'
+        return 'failed' if state == 4 else 'trying'
+
+    def leave(self):
+        g, _ = self.adapter()
+        if g is not None:
+            WlanDisconnect(self.h, byref(g), None)
+
+    def save(self, g, n, password):
+        """Have Windows remember a network and its password, as its own list does."""
+        why = DWORD()
+        r = WlanSetProfile(self.h, byref(g), 0, self.profile_xml(n, password), None, True, None, byref(why))
+        return 'Windows didn\'t take the network\'s settings (error %d, reason %d)' % (r, why.value) if r else None
+
+    def forget(self, n):
+        """Forget a network we've just saved, after its password turned out wrong."""
+        g, _ = self.adapter()
+        if g is not None:
+            WlanDeleteProfile(self.h, byref(g), n.name, None)
+
+    @staticmethod
+    def profile_xml(n, password):
+        """A network's settings in the form Windows wants them."""
+        def esc(s):
+            return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        key = '' if password is None else ('<sharedKey><keyType>passPhrase</keyType><protected>false</protected>'
+                                           '<keyMaterial>%s</keyMaterial></sharedKey>' % esc(password))
+        return ('<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">'
+                '<name>%s</name><SSIDConfig><SSID><hex>%s</hex><name>%s</name></SSID></SSIDConfig>'
+                '<connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption>'
+                '<authentication>%s</authentication><encryption>AES</encryption><useOneX>false</useOneX>'
+                '</authEncryption>%s</security></MSM></WLANProfile>'
+                % (esc(n.name), n.ssid.hex().upper(), esc(n.name),
+                   {4: 'WPAPSK', 9: 'WPA3SAE', 10: 'OWE'}.get(n.auth, 'WPA2PSK'), key))
+
+
+# ---------------------------------------------------------------- paired Bluetooth devices
+
+class SP_DEVINFO_DATA(Structure):
+    _fields_ = [('cbSize', DWORD), ('ClassGuid', GUID), ('DevInst', DWORD), ('Reserved', c_void_p)]
+
+
+PKEY_Device_ContainerId = PROPERTYKEY(guid('8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c'), 2)
+PKEY_Device_FriendlyName = PROPERTYKEY(guid('a45c254e-df1c-4efd-8020-67d146a850e0'), 14)
+PKEY_Bluetooth_Class = PROPERTYKEY(guid('2bd67d8b-8beb-48d5-87e0-6cda3428040a'), 10)
+PKEY_Bluetooth_Connected = PROPERTYKEY(guid('83da6326-97a6-4088-9453-a1923f573b29'), 15)
+PKEY_Bluetooth_Battery = PROPERTYKEY(guid('104ea319-6ee2-4701-bd47-8ddbf425bbe5'), 2)
+IID_IDeviceTopology = guid('2a07407e-6497-4a18-9787-32f79bd0d98f')
+IID_IKsControl = guid('28f54685-06fd-11d2-b27a-00a0c9223196')
+KSPROPSETID_BtAudio = guid('7fa06c40-b8f6-4c7e-8556-e8c33a12e54d')
+
+
+class BtDevice:
+    """A paired Bluetooth device. Windows gives everything that belongs to one (its phone part, its audio part...) the
+    same id. cls: what it says it is (Bluetooth's "class of device"), or 0."""
+
+    def __init__(self, id_, audio):
+        self.id, self.audio = id_, audio
+        self.name, self.cls, self.connected, self.battery = '', 0, False, None
+
+    @property
+    def on_demand(self):
+        """Windows can connect headphones and speakers when asked. Mice, keyboards and phones connect by themselves."""
+        return self.audio and (self.cls >> 8) & 0x1F not in (1, 2)
+
+    @property
+    def look(self):
+        """(icon, a general name for screenshots)"""
+        major, minor = (self.cls >> 8) & 0x1F, (self.cls >> 2) & 0x3F
+        if major == 1:
+            return chr(0xE7F8), 'Computer'
+        if major == 2:
+            return chr(0xE8EA), 'Phone'
+        if major == 4:
+            return (chr(0xE7F5), 'Speaker') if minor == 5 else (chr(0xE7F6), 'Headphones')
+        if major == 5:
+            return (chr(0xE92E), 'Keyboard') if minor & 0x10 else (chr(0xE962), 'Mouse') if minor & 0x20 \
+                else (chr(0xE7FC), 'Controller')
+        return (chr(0xE7F6), 'Headphones') if self.audio else (chr(0xE702), 'Device')
+
+    @property
+    def shown_name(self):
+        return self.look[1] if DEMO else self.name
+
+
+def bluetooth_devices():
+    """Every paired device, connected ones first, then by name."""
+    sa = ctypes.WinDLL('setupapi', use_last_error=True)
+    sa.SetupDiGetClassDevsW.restype = HANDLE
+    sa.SetupDiGetClassDevsW.argtypes = [c_void_p, wt.LPCWSTR, HWND, DWORD]
+    sa.SetupDiEnumDeviceInfo.argtypes = [HANDLE, DWORD, POINTER(SP_DEVINFO_DATA)]
+    sa.SetupDiGetDevicePropertyW.argtypes = [HANDLE, POINTER(SP_DEVINFO_DATA), POINTER(PROPERTYKEY), POINTER(c_ulong), c_void_p,
+                                             DWORD, POINTER(DWORD), DWORD]
+    sa.SetupDiGetDeviceInstanceIdW.argtypes = [HANDLE, POINTER(SP_DEVINFO_DATA), wt.LPWSTR, DWORD, c_void_p]
+    sa.SetupDiDestroyDeviceInfoList.argtypes = [HANDLE]
+    sound = {i for i, dev in bluetooth_sound_parts(ids_only=True)}
+    out = {}
+    for bus in ('BTHENUM', 'BTHLE'):
+        ds = sa.SetupDiGetClassDevsW(None, bus, None, 4)                     # DIGCF_ALLCLASSES
+        if not ds or ds == HANDLE(-1).value:
+            continue
+        info, i = SP_DEVINFO_DATA(sizeof(SP_DEVINFO_DATA)), 0
+
+        def get(key):
+            kind, buf, n = c_ulong(), ctypes.create_string_buffer(512), DWORD()
+            ok = sa.SetupDiGetDevicePropertyW(ds, byref(info), byref(key), byref(kind), buf, 512, byref(n), 0)
+            return buf.raw[:min(512, n.value)] if ok else b''
+        while sa.SetupDiEnumDeviceInfo(ds, i, byref(info)):
+            i += 1
+            id_ = get(PKEY_Device_ContainerId)
+            if len(id_) != 16:
+                continue
+            path = ctypes.create_unicode_buffer(260)
+            sa.SetupDiGetDeviceInstanceIdW(ds, byref(info), path, 260, None)
+            d = out.setdefault(id_, BtDevice(id_, id_ in sound))
+            if path.value.upper().startswith(bus + '\\DEV_'):                # the device itself, not one of its services
+                d.name = d.name or get(PKEY_Device_FriendlyName).decode('utf-16-le', 'replace').rstrip('\0')
+                d.cls = d.cls or int.from_bytes(get(PKEY_Bluetooth_Class)[:4], 'little')
+                d.connected = d.connected or any(get(PKEY_Bluetooth_Connected)[:1])
+            b = get(PKEY_Bluetooth_Battery)
+            if b and 1 <= b[0] <= 100:
+                d.battery = b[0]
+        sa.SetupDiDestroyDeviceInfoList(ds)
+    return sorted((d for d in out.values() if d.name.strip()), key=lambda d: (not d.connected, not d.audio, d.name.lower()))
+
+
+def bluetooth_sound_parts(ids_only=False):
+    """(device id, IMMDevice) of every sound device Windows knows, also ones that aren't connected. Release the
+    IMMDevices, unless ids_only."""
+    e, every, n, out = c_void_p(), c_void_p(), UINT(), []
+    if CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL, byref(IID_IMMDeviceEnumerator), byref(e)) != 0:
+        return out
+    try:
+        if vtcall(e, 3, (c_int, DWORD, POINTER(c_void_p)), 2, 0xF, byref(every)) == 0:       # all, connected or not
+            vtcall(every, 3, (POINTER(UINT),), byref(n))
+            for i in range(n.value):
+                dev, store, v = c_void_p(), c_void_p(), PROPVARIANT()
+                if vtcall(every, 4, (UINT, POINTER(c_void_p)), i, byref(dev)) != 0:
+                    continue
+                id_ = None
+                if vtcall(dev, 4, (DWORD, POINTER(c_void_p)), 0, byref(store)) == 0:
+                    if vtcall(store, 5, (POINTER(PROPERTYKEY), POINTER(PROPVARIANT)), byref(PKEY_Device_ContainerId),
+                              byref(v)) == 0 and v.vt == 72 and v.p:                         # VT_CLSID
+                        id_ = ctypes.string_at(v.p, 16)
+                    ctypes.windll.ole32.PropVariantClear(byref(v))
+                    com_release(store)
+                if id_ and not ids_only:
+                    out.append((id_, dev))
+                else:
+                    com_release(dev)
+                    if id_:
+                        out.append((id_, None))
+    finally:
+        com_release(every)
+        com_release(e)
+    return out
+
+
+def bluetooth_connect(device, on):
+    """Ask Windows to connect or disconnect headphones or a speaker, as its own sound settings do. It answers at once;
+    whether it worked shows in `bluetooth_devices` some seconds later."""
+    asked, answers = False, []
+    for id_, dev in bluetooth_sound_parts():
+        try:
+            if id_ == device.id:
+                r = _ask_bluetooth_driver(dev, on)
+                asked = asked or r == 0
+                answers.append('0x%08x' % (r & 0xFFFFFFFF))
+        finally:
+            com_release(dev)
+    if not asked:         # (a headset has a part for music and one for calls, and often only one takes the request)
+        log("Bluetooth: Windows didn't take the request:", answers)
+    return asked
+
+
+def _ask_bluetooth_driver(dev, on):
+    """The sound device is wired to the Bluetooth driver, and that's what takes the request."""
+    wire, plug, e, driver, control = c_void_p(), c_void_p(), c_void_p(), c_void_p(), c_void_p()
+    other = c_void_p()
+    activate = (POINTER(GUID), DWORD, c_void_p, POINTER(c_void_p))
+    try:
+        r = vtcall(dev, 3, activate, byref(IID_IDeviceTopology), CLSCTX_ALL, None, byref(wire)) \
+            or vtcall(wire, 4, (UINT, POINTER(c_void_p)), 0, byref(plug)) \
+            or vtcall(plug, 10, (POINTER(c_void_p),), byref(other)) \
+            or CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL, byref(IID_IMMDeviceEnumerator), byref(e)) \
+            or vtcall(e, 5, (c_void_p, POINTER(c_void_p)), other, byref(driver)) \
+            or vtcall(driver, 3, activate, byref(IID_IKsControl), CLSCTX_ALL, None, byref(control))
+        if r:
+            return r
+        ask = ctypes.create_string_buffer(bytes(KSPROPSETID_BtAudio) + (0 if on else 1).to_bytes(4, 'little') + (1).to_bytes(4, 'little'))
+        n = c_ulong()
+        return vtcall(control, 3, (c_void_p, c_ulong, c_void_p, c_ulong, POINTER(c_ulong)), ask, 24, None, 0, byref(n))
+    except OSError:
+        return -1
+    finally:
+        if other:
+            ctypes.windll.ole32.CoTaskMemFree(other)
+        for p in (control, driver, e, plug, wire):
+            com_release(p)
 
 
 def format_speed(bytes_per_s, bits=False):
@@ -4898,6 +5279,11 @@ class Dock:
         lines.append('status: net=%s signal=%s internet=%s volume=%s muted=%s battery=%s time=%s %s'
                      % (si.net, si.signal, si.internet, si.volume, si.muted, si.battery, si.time_s, si.date_s))
         lines.append('speed: down=%d up=%d bytes/s, shown as "%s" / "%s"' % (si.down, si.up, si.down_s, si.up_s))
+        li = self.panel.list
+        rows = li.rows if li.which else []          # asks: the rows where a click opens the password box
+        lines.append('list: %s rows=%d asks=%s typed=%s radios=%s' % (
+            li.open_for() or '-', len(rows), [i for i, r in enumerate(rows) if r['locked'] and r['of'].lock == 'password'],
+            len(li.entry['text']) if li.entry else None, self.panel.radio))
         with open(os.path.join(APP_DIR, 'state.txt'), 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines) + '\n')
 
@@ -5771,8 +6157,450 @@ class BrightnessHelper:
         self.proc = None
 
 
+class QuickList:
+    """The list that drops down from the Wi-Fi or Bluetooth tile in Quick Settings: networks to join, paired devices to
+    connect, and a switch at the top. While it's open, a thread keeps it fresh and does what's clicked, so the dock
+    never waits."""
+
+    # sizes in effective pixels; MOST: six rows, more scroll
+    X, Y, W, HEAD, ROW, FIELD, FOOT, MOST = 12, 88, 328, 44, 38, 44, 38, 228
+
+    def __init__(self, panel):
+        self.p = panel
+        self.which = None           # 'wifi' or 'bt' while it's showing
+        self.leaving = False        # sliding back up
+        self.asks = None            # what the thread is asked to do; None in it ends the thread
+        self.data = self.empty()
+        self.rows, self.spots = [], []
+        self.entry = None           # the password being typed: {'net', 'text', 'visible'}
+        self.scroll = 0.0
+        self.follow = False         # the password box has just opened: scroll it into view
+        self.height = self.wanted = 0.0     # how much of the card shows, and how tall it wants to be
+        self.caret, self.typed = False, 0.0
+
+    @staticmethod
+    def empty():
+        """What the thread has found out, and what it's doing. busy, failed: (row id, words) or None."""
+        return {'on': None, 'read': False, 'not_allowed': False, 'nets': [], 'devices': [], 'busy': None, 'failed': None}
+
+    def open_for(self):
+        return None if self.leaving else self.which
+
+    def open(self, which):
+        self.close_at_once()
+        self.which, self.data, self.asks = which, self.empty(), queue.Queue()
+        threading.Thread(target=self.work, args=(which, self.data, self.asks), name='list', daemon=True).start()
+
+    def switch(self, on):
+        self.data['on'] = on        # shown at once
+        self.asks.put(('switch', on))
+
+    def close(self):
+        """Slide the list back up."""
+        self.leaving = self.which is not None
+        if self.asks:
+            self.asks.put(None)
+        self.asks = self.entry = None
+
+    def close_at_once(self):
+        self.close()
+        self.which, self.leaving = None, False
+        self.height = self.scroll = 0.0
+        self.spots = []
+
+    def openness(self):
+        return max(0.0, min(1.0, self.height / max(1.0, self.wanted))) if self.which else 0.0
+
+    def step(self):
+        """One step of the slide, every 15 ms. True when the panel needs drawing again."""
+        if self.which is None:
+            return False
+        to = 0.0 if self.leaving else self.wanted
+        if abs(to - self.height) > 0.5:
+            self.height += (to - self.height) * 0.32
+            return True
+        if self.leaving:
+            self.close_at_once()
+            return True
+        caret = self.entry is not None and int((time.time() - self.typed) * 1.9) % 2 == 0
+        changed = self.height != to or self.caret != caret
+        self.height, self.caret = to, caret
+        return changed
+
+    # ---------------------------------------------------------------- what's in it
+    def make_rows(self):
+        """Each row as a dict: id, glyph, name, note (at the right), lit, action (what a click does, or ''), locked."""
+        d, out = self.data, []
+        if d['on'] is False:
+            return out
+
+        def word(id_, on, note):
+            # what's happening to a row comes before what it is; only "Connected" is coloured
+            for x in (d['busy'], d['failed']):
+                if x and x[0] == id_:
+                    return x[1], False
+            return note, on
+        if self.which == 'wifi':
+            nets = list(d['nets'])
+            if self.entry and not any(n.ssid == self.entry['net'].ssid for n in nets):
+                nets.append(self.entry['net'])     # the one you're typing a password for stays, even if its signal goes
+            for n in nets:
+                note, lit = word(n.ssid, n.connected, 'Connected' if n.connected else 'Saved' if n.profile else '')
+                out.append({'id': n.ssid, 'glyph': wifi_glyph(n.signal), 'name': shown_net(n.name), 'note': note, 'lit': lit,
+                            'action': 'Disconnect' if n.connected else 'Connect', 'locked': n.lock != 'open' and not n.profile,
+                            'of': n})
+        else:
+            for b in d['devices']:
+                state = 'Connected' if b.connected else 'Not connected'
+                if b.connected and b.battery:
+                    state = '%d%%  ·  Connected' % b.battery
+                note, lit = word(b.id, b.connected, state)
+                out.append({'id': b.id, 'glyph': b.look[0], 'name': b.shown_name, 'note': note, 'lit': lit, 'locked': False,
+                            'action': '' if not b.on_demand else 'Disconnect' if b.connected else 'Connect', 'of': b})
+        return out
+
+    def message(self):
+        """What to say when there's nothing to list."""
+        d = self.data
+        if self.which == 'wifi':
+            return 'Wi-Fi is off' if d['on'] is False else 'Windows shows networks only while Location is on' \
+                if d['not_allowed'] else 'Looking for networks…'
+        return 'Bluetooth is off' if d['on'] is False else 'No paired devices yet' if d['read'] else 'Looking for your devices…'
+
+    # ---------------------------------------------------------------- drawing
+    def draw(self, c, hover):
+        """The open list, over the tiles below it. `hover`: the part the mouse is on."""
+        if self.which is None:
+            return
+        s, t = self.p.d.scale, self.p.d.theme
+        rows = self.make_rows()
+        typing = next((i for i, r in enumerate(rows) if self.entry and r['id'] == self.entry['net'].ssid), None)
+        content = len(rows) * self.ROW + (self.FIELD if typing is not None else 0)
+        area = min(content, self.MOST) if rows else 56
+        self.wanted = float(self.HEAD + area + self.FOOT)
+        if self.follow and typing is not None:
+            self.follow, self.scroll = False, max(self.scroll, (typing + 1) * self.ROW + self.FIELD - area)
+        self.scroll = max(0.0, min(content - area, self.scroll))
+        showing = min(self.height, self.wanted)
+        if showing < 1:
+            return
+        x, y, w, h = self.X * s, self.Y * s, self.W * s, showing * s
+        r = min(12 * s, h / 2)
+        spots = []
+        c.ring_shadow(x, y, w, h, r, s, 0.6 if t.light else 1.5, not t.light)
+        c.clip_rrect(x, y, w, h, r)
+        c.fill_rrect_gradient(x, y, w, h, 0.1, *((0xFFFDFDFE, 0xFFF4F4F7) if t.light else (0xFF33333A, 0xFF232329)))
+        back = 0x12000000 if t.light else 0x18FFFFFF
+        rule = 0x1A000000 if t.light else 0x22FFFFFF
+        # the title and the switch
+        c.text('Wi-Fi' if self.which == 'wifi' else 'Bluetooth', font('ui', 13.5 * s, True), t.text, x + 14 * s, y, 180 * s,
+               self.HEAD * s, 0, 1)
+        sx, sy, sw, sh = x + w - 54 * s, y + 12 * s, 40 * s, 20 * s
+        if self.data['on'] is not False:
+            c.fill_rrect(sx, sy, sw, sh, sh / 2, t.accent)
+            c.fill_ellipse(sx + sw - 16 * s, sy + 4 * s, 12 * s, 12 * s, 0xFFFFFFFF if t.light else 0xFF101014)
+        else:
+            c.stroke_rrect(sx + 0.5, sy + 0.5, sw - 1, sh - 1, sh / 2, t.text2, 1.0 * s)
+            c.fill_ellipse(sx + 4 * s, sy + 4 * s, 12 * s, 12 * s, t.text2)
+        spots.append(('switch', (sx - 8 * s, y + 4 * s, sw + 18 * s, 36 * s)))
+        c.line(x, y + self.HEAD * s, x + w, y + self.HEAD * s, rule, 1.0)
+        # the rows, cut off at the area's edges (and at the card's, while it slides)
+        top = y + self.HEAD * s
+        bottom = min(top + area * s, y + h)
+        if not rows:
+            c.text(self.message(), font('ui', 12 * s), t.text2, x, top, w, area * s)
+        elif bottom > top + 1:
+            c.clip_rrect(x, top, w, bottom - top, 0.1)
+            ry = top - self.scroll * s
+            for i, row in enumerate(rows):
+                rh = (self.ROW + (self.FIELD if typing == i else 0)) * s
+                if ry + rh > top and ry < bottom:
+                    off = self.draw_row(c, s, t, row, x + 6 * s, ry + 2 * s, w - 12 * s, rh - 4 * s,
+                                        hover in ('row:%d' % i, 'off:%d' % i), hover == 'off:%d' % i, back)
+                    if off and off[1] >= top and off[1] + off[3] <= bottom:
+                        spots.append(('off:%d' % i, off))
+                    if typing == i:
+                        self.draw_field(c, s, t, x + 14 * s, ry + self.ROW * s, w - 28 * s, hover, spots)
+                    a, b = max(ry, top), min(ry + rh, bottom)
+                    spots.append(('row:%d' % i, (x, a, w, b - a)))
+                ry += rh
+            if content > area:
+                track = area * s - 8 * s
+                thumb = track * area / content
+                at = self.scroll / (content - area) * (track - thumb)
+                c.fill_rrect(x + w - 5 * s, top + 4 * s + at, 3 * s, thumb, 1.5 * s, t.dim)
+            c.clip_rrect(x, y, w, h, r)
+        # the bottom line
+        fy = y + (self.HEAD + area) * s
+        if fy < y + h:
+            c.line(x, fy, x + w, fy, rule, 1.0)
+            links = [('add', chr(0xE710), 'Pair a new device'), ('more', chr(0xE713), 'More settings')] if self.which == 'bt' \
+                else [('more', chr(0xE713), 'Location settings' if self.data['not_allowed'] else 'More Wi-Fi settings')]
+            small, lx = font('ui', 12 * s), x + 6 * s
+            for part, glyph, text in links:
+                lw = 34 * s + measure(text, small)[0]
+                if hover == part:
+                    c.fill_rrect(lx, fy + 4 * s, lw, (self.FOOT - 8) * s, 7 * s, back)
+                color = t.text if hover == part else t.text2
+                c.text(glyph, font('icon', 12 * s), color, lx + 6 * s, fy, 18 * s, self.FOOT * s)
+                c.text(text, small, color, lx + 27 * s, fy, lw, self.FOOT * s, 0, 1)
+                spots.append((part, (lx, fy, lw, self.FOOT * s)))
+                lx += lw + 4 * s
+        c.reset_clip()
+        c.stroke_rrect(x + 0.5, y + 0.5, w - 1, h - 1, r, 0x30000000 if t.light else 0x38FFFFFF, 1.0)
+        spots.append(('card', (x, y, w, h)))
+        self.spots, self.rows = spots, rows
+
+    def draw_row(self, c, s, t, row, x, y, w, h, pointed, on_off, back):
+        """Returns where its Disconnect button is, if it shows one. (A click elsewhere on a connected row does nothing: no
+        accidents.)"""
+        off = None
+        if pointed and (row['action'] or h > self.ROW * s):
+            c.fill_rrect(x, y, w, h, 8 * s, back)
+        line = (self.ROW - 4) * s
+        c.text(row['glyph'], font('icon', 15 * s), t.accent if row['lit'] else t.text, x + 6 * s, y, 24 * s, line)
+        small = font('ui', 11 * s)
+        if pointed and row['action'] and not row['note'].endswith('…') and h < self.ROW * s:
+            note, color = row['action'], t.accent
+        else:
+            note, color = row['note'], t.accent if row['lit'] else t.text2
+        nw = measure(note, small)[0] + 6 * s if note else 0
+        right = x + w - 8 * s
+        if note == 'Disconnect':
+            off = (right - nw - 5 * s, y + 5 * s, nw + 10 * s, line - 10 * s)
+            c.fill_rrect(*off, 7 * s, t.accent if on_off else back)
+            if on_off:
+                color = 0xFFFFFFFF if t.light else 0xFF000000
+        if off:
+            c.text(note, small, color, *off)
+        else:
+            c.text(note, small, color, right - nw, y, nw, line, 2, 1)
+        right -= nw
+        if row['locked'] and not note:
+            c.text(chr(0xE72E), font('icon', 11 * s), t.dim, right - 18 * s, y, 18 * s, line)
+            right -= 20 * s
+        left = x + 36 * s
+        c.text(row['name'], font('ui', 12.5 * s), t.text, left, y, right - left - 4 * s, line, 0, 1, clip=True)
+        return off
+
+    def draw_field(self, c, s, t, x, y, w, hover, spots):
+        """The password box under a network's row, with an eye to show what's typed and a Connect button."""
+        text, visible = self.entry['text'], self.entry['visible']
+        bw, h = 76 * s, 32 * s
+        fw = w - bw - 8 * s
+        c.fill_rrect(x, y, fw, h, 7 * s, 0x10000000 if t.light else 0x30000000)
+        c.stroke_rrect(x + 0.5, y + 0.5, fw - 1, h - 1, 7 * s, t.accent, 1.0 * s)
+        f, tx, room = font('ui', 12.5 * s), x + 10 * s, fw - 44 * s
+        end = tx
+        if not text:
+            c.text('Password', f, t.dim, tx, y, room, h, 0, 1)
+        else:
+            typed = text if visible else '●' * len(text)
+            while len(typed) > 1 and measure(typed, f)[0] > room:
+                typed = typed[1:]               # the end is what you're typing
+            c.text(typed, f, t.text, tx, y, room + 8 * s, h, 0, 1)
+            end = tx + measure(typed, f)[0] - 2 * s
+        if self.caret:
+            c.line(end, y + 8 * s, end, y + h - 8 * s, t.text, 1.2 * s)
+        eye, go = (x + fw - 32 * s, y, 30 * s, h), (x + w - bw, y, bw, h)
+        c.text(chr(0xED1A if visible else 0xE7B3), font('icon', 13 * s), t.text if hover == 'eye' else t.text2, *eye)
+        ready = self.ready()
+        c.fill_rrect(*go, 7 * s, t.accent if ready else 0x14000000 if t.light else 0x1FFFFFFF)
+        c.text('Connect', font('ui', 12 * s), (0xFFFFFFFF if t.light else 0xFF000000) if ready else t.dim, *go)
+        spots += [('eye', eye), ('join', go)]
+
+    # ---------------------------------------------------------------- mouse and keys
+    # click() and key() return what the panel has to do then: None, 'keys' (take keyboard focus), 'leave' (give it back),
+    # or 'open:...' (close the panel and open that)
+    def hit(self, x, y):
+        return next((part for part, (l, t, w, h) in self.spots if l <= x < l + w and t <= y < t + h), None)
+
+    def wheel(self, up):
+        self.scroll += -self.ROW if up else self.ROW        # (kept within its limits when drawing)
+
+    def ready(self):
+        """Wi-Fi passwords have 8 to 63 characters (or 64 as hexadecimal digits)."""
+        return self.entry is not None and 8 <= len(self.entry['text']) <= 64
+
+    def click(self, part):
+        if self.open_for() is None:
+            return None
+        if part == 'switch':
+            self.entry = None
+            self.switch(self.data['on'] is False)
+            return 'leave'
+        if part.startswith(('row:', 'off:')):
+            i = int(part[4:])
+            if i < len(self.rows) and (part[:3] == 'off' or not self.rows[i]['lit']):
+                return self.click_row(self.rows[i]['of'])
+            return None
+        if part == 'eye' and self.entry:
+            self.entry['visible'] = not self.entry['visible']
+        elif part == 'join':
+            return self.submit()
+        elif part == 'add':
+            return 'open:DevicePairingWizard.exe'
+        elif part == 'more':
+            return 'open:' + ('ms-settings:bluetooth' if self.which == 'bt' else 'ms-settings:privacy-location'
+                              if self.data['not_allowed'] else 'ms-settings:network-wifi')
+        return None
+
+    def click_row(self, of):
+        if self.data['busy'] or (self.entry and self.entry['net'] is of):
+            return None                                     # one thing at a time; or a click beside the password box
+        self.entry = None
+        if self.which == 'bt':
+            if of.on_demand:
+                self.asks.put(('connect', of, not of.connected))
+            return 'leave'
+        failed = self.data['failed'] and self.data['failed'][0] == of.ssid
+        if of.connected:
+            self.asks.put(('leave',))
+        elif of.lock == 'password' and (not of.profile or failed):    # a new one, or its saved password didn't work
+            self.entry, self.typed, self.follow = {'net': of, 'text': '', 'visible': False}, time.time(), True
+            return 'keys'
+        elif of.lock == 'account' and not of.profile:
+            return 'open:ms-availablenetworks:'
+        else:
+            self.asks.put(('join', of, None))
+        return 'leave'
+
+    def key(self, ch):
+        if ch == '\r':
+            return self.submit()
+        if ch == '\x1b':
+            self.entry = None
+            return 'leave'
+        self.typed, self.caret = time.time(), True
+        text = self.entry['text']
+        if ch == '\x08':
+            text = text[:-1]
+        elif ch == '\x7f':                                  # Ctrl+Backspace
+            text = ''
+        elif ch == '\x16':                                  # Ctrl+V
+            text += ''.join(k for k in clipboard_text().rstrip('\r\n') if ord(k) >= 32)
+        elif ord(ch) >= 32:
+            text += ch
+        self.entry['text'] = text[:64]
+        return None
+
+    def submit(self):
+        if not self.ready():
+            return None
+        e, self.entry = self.entry, None
+        self.asks.put(('join', e['net'], e['text']))
+        return 'leave'
+
+    # ---------------------------------------------------------------- the thread behind it
+    def work(self, which, data, asks):
+        CoInitializeEx(None, 0)
+        try:
+            (self.work_wifi if which == 'wifi' else self.work_bluetooth)(data, asks)
+        except Exception:
+            log('the list stopped:', traceback.format_exc())
+
+    def tell(self, data, **changes):
+        data.update(changes)
+        PostMessageW(self.p.hwnd, WM_APP_PANEL, 0, 0)
+
+    def radio(self, data, kind, key, on, is_on):
+        self.p.radio[key] = on
+        self.tell(data, on=on, read=False)
+        got = radio_switch(kind, 'on' if on else 'off')
+        log('%s switched %s (Quick Settings)%s' % (kind.replace('WiFi', 'Wi-Fi'), 'on' if on else 'off',
+                                                  '' if got == ('on' if on else 'off') else '; Windows says %s' % got))
+        for _ in range(12):                                 # Windows takes a moment to notice
+            time.sleep(0.25)
+            if is_on() == on:
+                break
+
+    def work_wifi(self, data, asks):
+        w = Wlan()
+        try:
+            w.scan()
+            looked = time.time()
+            while True:
+                self.read_wifi(w, data)
+                try:
+                    ask = asks.get(timeout=0.6 if time.time() - looked < 6 else 1.5)     # (it's still looking around)
+                except queue.Empty:
+                    ask = ()
+                if ask is None:
+                    return
+                if ask and ask[0] == 'switch':
+                    self.radio(data, 'WiFi', 'wifi', ask[1], w.switched_on)
+                    looked = 0
+                elif ask and ask[0] == 'join':
+                    self.join(w, data, *ask[1:])
+                elif ask and ask[0] == 'leave':
+                    w.leave()
+                    time.sleep(0.5)
+                if time.time() - looked > 12:
+                    w.scan()
+                    looked = time.time()
+        finally:
+            w.close()
+
+    def read_wifi(self, w, data):
+        on = self.p.radio['wifi'] = w.switched_on()
+        try:
+            nets, denied = w.nearby() if on else [], False
+        except NotAllowed:
+            nets, denied = [], True
+        # signals change all the time: keep the order, or rows would jump about under the mouse
+        place = {n.ssid: i for i, n in enumerate(data['nets'])}
+        nets.sort(key=lambda n: (not n.connected, not n.profile, place.get(n.ssid, 999)))
+        self.tell(data, on=on, read=True, not_allowed=denied, nets=nets)
+
+    def join(self, w, data, n, password):
+        self.tell(data, busy=(n.ssid, 'Connecting…'), failed=None)
+        began, joined, wrong = time.time(), False, 0
+        trouble = w.join(n, password)
+        while not trouble and not joined and wrong < 3 and time.time() - began < 20:
+            time.sleep(0.3)
+            self.read_wifi(w, data)                         # (it shows that you've left the old one)
+            how = w.joining(n)
+            if how == 'joined':
+                joined = time.time() - began > 0.5
+            elif how == 'failed' and time.time() - began > 2.5:     # (before that it's still leaving the old network)
+                wrong += 1
+            else:
+                wrong = 0
+        log("Wi-Fi: joining a network " + ("didn't start: " + trouble if trouble else 'worked' if joined else "didn't work"))
+        if not joined and password is not None:
+            w.forget(n)                                     # or Windows would go on trying with the wrong password
+        why = 'Check the password' if n.lock == 'password' else "Couldn't connect"
+        self.tell(data, busy=None, failed=None if joined else (n.ssid, why))
+
+    def work_bluetooth(self, data, asks):
+        while True:
+            on = self.p.radio['bt'] = bluetooth_on()
+            devices = bluetooth_devices() if on else []
+            self.p.bt_name = next((b.shown_name for b in devices if b.connected), '')
+            self.tell(data, on=on, read=True, devices=devices)
+            try:
+                ask = asks.get(timeout=1.5)
+            except queue.Empty:
+                continue
+            if ask is None:
+                return
+            if ask[0] == 'switch':
+                self.radio(data, 'Bluetooth', 'bt', ask[1], bluetooth_on)
+            elif ask[0] == 'connect':
+                b, want = ask[1:]
+                self.tell(data, busy=(b.id, 'Connecting…' if want else 'Disconnecting…'), failed=None)
+                began, done = time.time(), False
+                if bluetooth_connect(b, want):
+                    while not done and time.time() - began < 12:
+                        time.sleep(0.4)
+                        done = any(o.id == b.id and o.connected == want for o in bluetooth_devices())
+                log('Bluetooth: %s a device %s' % ('connecting' if want else 'disconnecting', 'worked' if done else "didn't work"))
+                self.tell(data, busy=None, failed=None if done else (b.id, 'Not reachable' if want else 'Still connected'))
+
+
 class QuickPanel:
-    """Glass panel above the status icons: shortcut tiles, live volume and brightness sliders, battery."""
+    """Glass panel above the status icons: tiles, live volume and brightness sliders, data used, battery. Wi-Fi and
+    Bluetooth drop down a list (their settings page is for a PC that has neither)."""
 
     TILES = (('wifi', '', 'Wi-Fi', 'ms-settings:network-wifi'),
              ('bt', '', 'Bluetooth', 'ms-settings:bluetooth'),
@@ -5784,6 +6612,7 @@ class QuickPanel:
              ('awake', '', 'Keep awake', None),           # switches here
              ('more', '', 'More', None))
     SWITCHES = ('dark', 'mic', 'awake')
+    LISTS = ('wifi', 'bt')
 
     def __init__(self, dock):
         self.d = dock
@@ -5804,8 +6633,10 @@ class QuickPanel:
         self.tracking = False
         self.bright = None
         self.last_bright_send = 0.0
-        self.bt = None              # Bluetooth radio: True on, False off, None no Bluetooth (read when shown)
-        self.bt_busy = False        # a switch is running
+        self.radio = {'wifi': None, 'bt': None}     # True on, False off, None this PC has none
+        self.bt_name = ''           # the connected Bluetooth device
+        self.list = QuickList(self)
+        self.sliding = False
         self.x = self.y = self.w = self.h = 0
 
     # ---------------------------------------------------------------- show / hide
@@ -5822,8 +6653,9 @@ class QuickPanel:
         d.sys.poll_network()
         d.sys.poll_mic()
         self.dark = dark_mode_on()
-        if not self.bt_busy:
-            self.bt = bluetooth_on()
+        if d.sys.net == 'wifi':
+            self.radio['wifi'] = True
+        threading.Thread(target=self.read_radios, daemon=True).start()
         if self.bright is None:
             self.bright = BrightnessHelper(self.hwnd)
         self.layout()
@@ -5838,11 +6670,29 @@ class QuickPanel:
         GetAsyncKeyState(0x02)
         SetTimer(d.hwnd, T_PANEL, 30, None)   # often enough to catch even a quick click outside
 
+    def read_radios(self):
+        """Whether Wi-Fi and Bluetooth are on, on a thread, since that can take a moment; the tiles show the last known
+        state meanwhile."""
+        before = (dict(self.radio), self.bt_name)
+        try:
+            CoInitializeEx(None, 0)
+            w = Wlan()
+            self.radio['wifi'] = w.switched_on()
+            w.close()
+            on = self.radio['bt'] = bluetooth_on()
+            self.bt_name = next((b.shown_name for b in bluetooth_devices() if b.connected), '') if on else ''
+        except Exception:
+            log('reading the radios failed:', traceback.format_exc())
+        if (self.radio, self.bt_name) != before:
+            PostMessageW(self.hwnd, WM_APP_PANEL, 0, 0)
+
     def hide(self):
         if not self.visible:
             return
         self.visible = False
         KillTimer(self.d.hwnd, T_PANEL)
+        self.take_keys(False)
+        self.list.close_at_once()
         ShowWindow(self.hwnd, SW_HIDE)
         ShowWindow(self.body, SW_HIDE)
         if self.drag:
@@ -5852,10 +6702,68 @@ class QuickPanel:
             self.bright.close()
             self.bright = None
 
+    def take_keys(self, take):
+        """Keyboard focus, while a Wi-Fi password is being typed. The rest of the time the panel leaves it with your
+        app."""
+        if take:
+            self.d.on_mouse_activate()                  # note which window you were in
+            set_noactivate(self.hwnd, False)
+            SetForegroundWindow(self.hwnd)
+            if GetForegroundWindow() != self.hwnd:
+                send_empty_input()
+                SetForegroundWindow(self.hwnd)
+        elif not GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE:
+            set_noactivate(self.hwnd, True)
+            if GetForegroundWindow() == self.hwnd:
+                self.d.give_back_focus()
+
+    def open_list(self, which):
+        """A click on Wi-Fi or Bluetooth: open its list, or close it. If it was off, that switches it on too. False if this
+        PC has no such thing."""
+        on = self.radio[which]
+        if on is None:
+            return False
+        if self.list.open_for() == which:
+            self.close_list()
+            return True
+        self.take_keys(False)
+        self.list.open(which)
+        if not on:
+            self.list.switch(True)
+        self.slide_list()
+        return True
+
+    def close_list(self):
+        if self.list.open_for():
+            self.take_keys(False)
+            self.list.close()
+            self.slide_list()
+
+    def slide_list(self):
+        self.sliding = True
+        SetTimer(self.d.hwnd, T_PANEL, 15, None)        # quicker while it slides
+        self.render()
+
+    def after(self, then):
+        """Do what a click or a key in the list asks for."""
+        if then and then.startswith('open:'):
+            self.hide()
+            shell_open(then[5:])
+            return
+        if then:
+            self.take_keys(then == 'keys')
+        self.render()
+
     def watch(self):
-        """Close on a click anywhere outside the panel and the dock's status icons."""
+        """Every 30 ms: slide the open list, and close the panel on a click anywhere outside it and the dock's status
+        icons."""
         if not self.visible:
             return
+        if self.list.step():
+            self.render()
+        elif self.sliding:
+            self.sliding = False
+            SetTimer(self.d.hwnd, T_PANEL, 30, None)
         # 0x8000: held now; 0x0001: pressed since the last check (catches a click quicker than the poll)
         if GetAsyncKeyState(0x01) & 0x8001 or GetAsyncKeyState(0x02) & 0x8001:
             x, y = cursor_pos()
@@ -5886,6 +6794,9 @@ class QuickPanel:
         self.regions['gear'] = (W - pad - 36 * s, self.footer_y + 8 * s, 36 * s, 32 * s)
 
     def hit(self, x, y):
+        part = self.list.hit(x, y)
+        if part:
+            return 'list:' + part
         for name, (rx, ry, rw, rh) in self.regions.items():
             if name.startswith('track:'):
                 rx, rw = rx - 10 * self.d.scale, rw + 20 * self.d.scale
@@ -5913,24 +6824,8 @@ class QuickPanel:
         rim = max(1.0, 0.8 * s)
         c.stroke_rrect_gradient(rim / 2, rim / 2, self.w - rim, self.h - rim, max(0.5, r - rim / 2),
                                 t.rim_top, t.rim_bottom, rim)
-        tile_bg = 0x1FFFFFFF if not t.light else 0x14000000
         tile_hover = 0x30FFFFFF if not t.light else 0x22000000
-        for key, glyph, label, _ in self.TILES:
-            x, y, w, h = self.regions['tile:' + key]
-            on = ((key == 'wifi' and si.net == 'wifi') or (key == 'saver' and si.battery and si.battery[2])
-                  or (key == 'bt' and bool(self.bt)) or (key == 'dark' and getattr(self, 'dark', False))
-                  or (key == 'mic' and si.mic is True) or (key == 'awake' and d.keep_awake))
-            if key == 'wifi':
-                label = shown_net(si.ssid) if si.net == 'wifi' and si.ssid else ('Ethernet' if si.net == 'ethernet' else 'Wi-Fi')
-            elif key == 'mic':
-                label = 'Microphone' if si.mic else ('Mic muted' if si.mic is False else 'No microphone')
-                if si.mic is False:
-                    glyph = ''          # a microphone crossed out
-            bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
-            c.fill_rrect(x, y, w, h, 12 * s, bg)
-            fg = 0xFF000000 if (on and not t.light) else (0xFFFFFFFF if on else t.text)
-            c.text(glyph, font('icon', 17 * s), fg, x, y + 9 * s, w, 24 * s)
-            c.text(label, font('ui', 11.5 * s), fg, x + 6 * s, y + 37 * s, w - 12 * s, 20 * s, 1, 1, clip=True)
+        self.draw_tiles(c, [k[0] for k in self.TILES])
         b = self.brightness()
         rows = (('bri', '', None if b in (None, 'none') else b / 100.0, b == 'none'),
                 ('vol', volume_glyph(si.volume, si.muted), None if si.volume is None else (0.0 if si.muted else si.volume),
@@ -5991,7 +6886,41 @@ class QuickPanel:
         if self.hover == 'gear':
             c.fill_rrect(gx, gy, gw, gh, 8 * s, tile_hover)
         c.text('', font('icon', 15 * s), t.text, gx, gy, gw, gh)
+        if self.list.open_for():
+            # the rest steps back, except the tile the list hangs from
+            dim = int((80 if t.light else 105) * self.list.openness())
+            c.fill_rrect(0, 0, self.w, self.h, r, dim << 24 | (0xFFFFFF if t.light else 0))
+            self.draw_tiles(c, [self.list.which])
+        self.list.draw(c, self.hover[5:] if (self.hover or '').startswith('list:') else None)
         self.surface.present(self.hwnd, self.x, self.y)
+
+    def draw_tiles(self, c, which):
+        d, s, t, si = self.d, self.d.scale, self.d.theme, self.d.sys
+        tile_bg = 0x1FFFFFFF if not t.light else 0x14000000
+        tile_hover = 0x30FFFFFF if not t.light else 0x22000000
+        for key, glyph, label, _ in self.TILES:
+            if key not in which:
+                continue
+            x, y, w, h = self.regions['tile:' + key]
+            on = (self.radio.get(key) or (key == 'saver' and si.battery and si.battery[2]) or (key == 'dark' and getattr(self, 'dark', False))
+                  or (key == 'mic' and si.mic is True) or (key == 'awake' and d.keep_awake))
+            if key == 'wifi':
+                label = shown_net(si.ssid) if si.net == 'wifi' and si.ssid else 'Not connected' if on and si.net != 'wifi' \
+                    else 'Ethernet' if si.net == 'ethernet' else 'Wi-Fi'
+            elif key == 'bt' and on and self.bt_name:
+                label = self.bt_name
+            elif key == 'mic':
+                label = 'Microphone' if si.mic else ('Mic muted' if si.mic is False else 'No microphone')
+                if si.mic is False:
+                    glyph = ''          # a microphone crossed out
+            bg = t.accent if on else (tile_hover if self.hover == 'tile:' + key else tile_bg)
+            c.fill_rrect(x, y, w, h, 12 * s, bg)
+            fg = 0xFF000000 if (on and not t.light) else (0xFFFFFFFF if on else t.text)
+            c.text(glyph, font('icon', 17 * s), fg, x, y + 9 * s, w, 24 * s)
+            c.text(label, font('ui', 11.5 * s), fg, x + 6 * s, y + 37 * s, w - 12 * s, 20 * s, 1, 1, clip=True)
+            if key in self.LISTS:
+                c.text(chr(0xE70E if self.list.open_for() == key else 0xE70D), font('icon', 9 * s), fg, x + w - 24 * s, y + 6 * s,
+                       18 * s, 16 * s)
 
     # ---------------------------------------------------------------- input
     def set_from_x(self, name, x):
@@ -6017,22 +6946,10 @@ class QuickPanel:
         elif name == 'gear':
             self.hide()
             shell_open('ms-settings:')
-        elif name == 'tile:bt' and self.bt is not None:
-            # switch the radio, like Windows' own tile; the panel stays open and shows the new state
-            if self.bt_busy:
-                return
-            want = 'off' if self.bt else 'on'
-            self.bt, self.bt_busy = (want == 'on'), True
-            self.render()
-
-            def switch():
-                got = bluetooth_switch(want)
-                if got not in ('on', 'off'):
-                    log('bluetooth: asked for %s, Windows says %s' % (want, got))
-                self.bt = (got == 'on') if got in ('on', 'off') else bluetooth_on()
-                self.bt_busy = False
-                PostMessageW(self.hwnd, WM_APP_PANEL, 0, 0)
-            threading.Thread(target=switch, daemon=True).start()
+        elif name.startswith('list:'):
+            self.after(self.list.click(name[5:]))
+        elif name[:5] == 'tile:' and name[5:] in self.LISTS and self.open_list(name[5:]):
+            pass
         elif name and name.startswith('tile:') and name[5:] in self.SWITCHES:
             key = name[5:]
             if key == 'mic':
@@ -6059,7 +6976,10 @@ class QuickPanel:
 
     def on_msg(self, msg, wp, lp):
         if msg == WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE
+            return MA_ACTIVATE if self.list.entry else MA_NOACTIVATE
+        if msg == WM_CHAR and self.list.entry:
+            self.after(self.list.key(chr(wp)))
+            return 0
         if msg == WM_APP_PANEL:
             if self.visible:
                 self.render()
@@ -6087,6 +7007,9 @@ class QuickPanel:
         if msg == WM_LBUTTONDOWN:
             x, y = lo_word_signed(lp), hi_word_signed(lp)
             h = self.hit(x, y)
+            # a click anywhere else closes the open list (a click on the tiles that have one does that itself)
+            if not h or not h.startswith('list:') and h not in ('tile:wifi', 'tile:bt'):
+                self.close_list()
             if h and h.startswith('track:'):
                 self.drag = h[6:]
                 SetCapture(self.hwnd)
@@ -6106,6 +7029,10 @@ class QuickPanel:
             if h and h == self.press:
                 self.activate(h)
             self.press = None
+            return 0
+        if msg == WM_MOUSEWHEEL and (self.hover or '').startswith('list:'):
+            self.list.wheel(hi_word_signed(wp) > 0)
+            self.render()
             return 0
         if msg == WM_MOUSEWHEEL:
             si = self.d.sys

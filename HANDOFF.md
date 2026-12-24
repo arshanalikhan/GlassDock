@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-24, 23:52 IST. Update this file with every change.
+**Last updated:** 2026-12-25, 00:45 IST. Update this file with every change.
 
 **There are two versions** (since 2026-12-24, at the user's request, both on `main`): `glassdock.py` (Python) and `rust\`
 (Rust, builds to `GlassDock.exe`). They must keep looking and working the same, so **a change goes into both**; see
@@ -110,9 +110,9 @@ differed only in the live numbers. All 427 menu lines are the same too.
 | `groups.rs`, `apps.rs`, `icons.rs` | Which apps are on the dock and which windows belong to them; app names, Start menu apps; icons |
 | `focus.rs`, `switcher.rs` | Clicks, focus, switching windows, Windows' own panels, the hidden icons; the last-app fade |
 | `menu.rs`, `menus.rs` | A menu whose items run closures; what the menus offer, touchpad-corner settings and actions |
-| `preview.rs`, `panel.rs`, `brightness.rs` | Window previews; Quick Settings; screen brightness |
+| `preview.rs`, `panel.rs`, `dropdown.rs`, `brightness.rs` | Window previews; Quick Settings; its Wi-Fi and Bluetooth lists; screen brightness |
 | `touchpad.rs` | Corner taps, holds and edge slides from raw touchpad data |
-| `sysinfo.rs`, `network.rs`, `usage.rs` | Clock, sound, battery, speed, CPU and memory; which network; data used |
+| `sysinfo.rs`, `network.rs`, `bluetooth.rs`, `usage.rs` | Clock, sound, battery, speed, CPU and memory; which network, and joining one; the radios and paired devices; data used |
 | `taskbar.rs`, `config.rs`, `win.rs`, `logfile.rs`, `state.rs` | Hiding the Windows taskbar; settings and auto-start; Win32 helpers; the log; `--state`, `--dump`, `--restore` |
 
 **What's different inside, and why:**
@@ -403,6 +403,29 @@ All of this was verified live on this machine.
       `status_part_at` gives each status part's position (the state dump's `load@` and `speed@` use it).
     - Memory after these: Task Manager showed about 22 MB (private working set) a few minutes after start.
 
+20. **Wi-Fi and Bluetooth lists in Quick Settings** (2026-12-25, user request: "when I open Bluetooth and Wi-Fi there should
+    be a dropdown option, unlike Windows"). Python: `QuickList`, `Wlan`, `bluetooth_devices`; Rust: `dropdown.rs`, `network.rs`,
+    `bluetooth.rs`. The two draw the same, to the pixel sizes.
+    - A click on the tile opens the list, and switches the radio on if it was off (the user says "open" for switching on).
+      The rest of the panel dims, and the card slides down over it: overlaying keeps the panel's size, and so its place above
+      the dock. Switching off is the switch at the top of the list.
+    - While a list is open, one thread reads (every 0.6 to 1.5 s) and does what's clicked, in order. Its queue closing ends it.
+      The window only draws the latest result. Rows keep their order while signals change, or they'd jump under the mouse.
+    - **Wi-Fi:** `WlanGetAvailableNetworkList`, each network once (Windows lists a saved one twice). Joining a new one saves a
+      profile first, as Windows does, and deletes it again if it doesn't connect, or Windows would go on trying with a wrong
+      password. Since Windows 11 24H2 the list needs Location to be on; then error 5, and the list says so. Networks with a user
+      name (802.1X) go to Windows' own list (`ms-availablenetworks:`).
+    - **Bluetooth:** paired devices from the device tree (SetupAPI, `BTHENUM` and `BTHLE`), put together by container id: name,
+      class, connected, battery. Connecting works for sound devices only: `KSPROPERTY_ONESHOT_RECONNECT` and `_DISCONNECT` on the
+      Bluetooth driver behind the sound device, as Windows' own sound settings do. A headset has two or three such parts and
+      often only one accepts. With Bluetooth off they all answer "path not found".
+    - Passwords: typed in the panel, which takes keyboard focus only while the box is open (`take_keys`). They go to
+      `WlanSetProfile` and nowhere else. Never log them.
+    - A connected row reacts only to its Disconnect button. A click on the row itself did it in the first version: too easy to
+      do by accident.
+    - Reading whether Bluetooth is off used to block the Python panel for about a second (a PowerShell call); now it's on a
+      thread, and asked only once.
+
 ## Known limitations
 
 - No unread badges (for example WhatsApp's count), progress bars or jump lists. Those reach only Explorer's taskbar.
@@ -436,11 +459,11 @@ scripts read positions from `--state` instead.
   whichever version is running. Use this first. Its `buttons:` line and each app's `x=` give on-screen centres for test
   scripts.
 - **For both versions, after every change:**
-  - `python -u dev\versions_test.py [group ...]`: about 70 checks of everything the dock does, with real clicks on windows of
+  - `python -u dev\versions_test.py [group ...]`: about 77 checks of everything the dock does, with real clicks on windows of
     its own (`dev\test_windows.py`), so the user's apps are left alone: switching, minimizing, cycling, the last-app
     shortcut, Start and Search, dragging, pinning, previews, Quick Settings, the hidden icons, the calendar, auto-hide, full
     screen, menus, opening an app. It tests whichever version is running, and waits when the user touches the mouse. The
-    groups are `click switch start drag preview panel windows hide menu launch`; `menus` prints every menu instead, so the
+    groups are `click switch start drag preview panel lists windows hide menu launch`; `menus` prints every menu instead, so the
     versions' menus can be compared with `diff`. The very first opening of the calendar after Windows starts fails the
     "nothing cut off" check in both versions: its window doesn't exist before, so the dock can't size it (from the
     second time on it's right).
@@ -451,6 +474,9 @@ scripts read positions from `--state` instead.
 - `python -u dev\touchpad_test.py`: 15 checks of taps, holds and slides in the Rust version, with made-up fingers
   (`WM_APP_FINGER`, only accepted with `GLASSDOCK_DEBUG=1`). It uses corner actions of its own and puts the settings, volume
   and brightness back.
+- `python dev\draw_panel.py [folder]`: draws Quick Settings with either list into picture files, without showing anything on
+  screen (made-up names and devices; needs Pillow). It makes docs\wifi_list.png and docs\bluetooth_list.png, and with a folder
+  also the light theme. Use it to look at a change without disturbing the user.
 - `cargo test` in `rust\`: the few parts that can be tested without a screen (dates, sizes, shortcuts, rounding, corners).
 - `python -u dev\regression_test.py`: 29 checks with real clicks on the dock, about 2 minutes:
   - switching, minimizing (focus then goes to a window, not the dock) and restoring;
@@ -714,10 +740,14 @@ Gotchas:
     version (it could connect the user's headphones), `reserve_space` in the Rust version (it rearranges the desktop icons),
     and signing in with the Rust version as the one that starts.
 
+- **2026-12-25:** Wi-Fi and Bluetooth lists in Quick Settings, in both versions (decision 20). `versions_test.py` has a group
+  for them (`lists`, 9 checks) that never joins, leaves or switches anything. Not tested by a script, because it would cut the
+  user's connection: joining and leaving a Wi-Fi network, switching Wi-Fi off, and connecting real headphones.
+  bt_radio.ps1 now does Wi-Fi too. The user's own touchpad slides show up in the Rust version's log, so those work there.
+
 ## Ideas and open items
 
 - A dock on other monitors.
 - Optional icon badges for apps that expose counts in their window titles.
 - A settings window, instead of menus plus the JSON file.
-- A real Wi-Fi on/off toggle in the Quick Settings panel (Bluetooth's is done, 2026-12-07). `dev\bt_radio.ps1`
-  could do Wi-Fi too (radio Kind 'WiFi'), but switching Wi-Fi off during a remote session cuts the connection.
+- Pairing a new Bluetooth device inside the list (now it opens Windows' DevicePairingWizard.exe).
