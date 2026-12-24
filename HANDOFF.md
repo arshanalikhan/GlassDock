@@ -1,6 +1,6 @@
 # GlassDock: handoff
 
-**Last updated:** 2026-12-06, 12:25 IST. Update this file with every change.
+**Last updated:** 2026-12-24, 22:45 IST. Update this file with every change.
 
 ## Status: running again (2026-12-03)
 
@@ -49,7 +49,7 @@ Nothing is installed, and it never goes online.
 - **Runs under:** `pythonw.exe` from Python 3.13, which `.pyw` files open with. It also works with Python 3.10 (`python` on PATH).
 - **Repository:** https://github.com/arshanalikhan/GlassDock (public). Commit and push after each change.
 - **Starts at sign-in:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassDock` =
-  `"<Python 3.13>\pythonw.exe" "<this folder>\glassdock.py"` (the folder is on the Desktop). When `start_with_windows` is true,
+  `"<Python 3.13>\pythonw.exe" "<this folder>\Start GlassDock.pyw"` (the folder is on the Desktop). When `start_with_windows` is true,
   each launch rewrites this entry, so moving the folder and launching once fixes it.
 
 ## Files
@@ -57,7 +57,7 @@ Nothing is installed, and it never goes online.
 | File | Purpose |
 |---|---|
 | `glassdock.py` | The whole dock (about 5,000 lines) |
-| `Start GlassDock.pyw` | Double-click launcher (no console). Restarting hands over from a running copy. |
+| `Start GlassDock.pyw` | Launcher (no console), used by double-click, auto-start and Restart dock. It imports glassdock.py, so Python loads a compiled copy from `__pycache__` instead of compiling 6,000 lines at each start: 14.5 MB in Task Manager instead of 34. Restarting hands over from a running copy. |
 | `Stop GlassDock.cmd` | `python glassdock.py --restore`. If Python fails, it restarts Explorer. |
 | `README.md` | User guide |
 | `HANDOFF.md` | This file |
@@ -588,6 +588,21 @@ Gotchas:
     assets\fonts (a copy of C:\Windows\Fonts\SegoeIcons.ttf, declared with @font-face; brag-output isn't
     committed). work\render_all.sh renders the public (Krux, credited) and personal (Samsung) versions of both;
     docs\glassdock-launch.mp4 and docs\glassdock-reel.mp4 are the public ones re-encoded at about 0.65 Mbit/s.
+
+- **2026-12-24:**
+  - Icon crash fixed. On 2026-12-20 the dock logged "access violation" while drawing an icon (it carried on). Cause:
+    `GdipCloneBitmapAreaI` copies pixels only when it converts them, so an icon that was already premultiplied went on
+    reading `pixels_to_img`'s buffer after it was freed. On this PC that's 5 of 140 apps (AnyDesk, Antigravity IDE,
+    Intel RST, NotebookLM, Windows Performance Analyzer) and every icon taken from a window. `Img` now keeps the
+    buffer. `dev\icon_memory_test.py` checks every Start menu app's icon: 6 of 141 wrong before, 0 now.
+  - Memory: started from a compiled copy (see `Start GlassDock.pyw`). Task Manager shows 14.5 MB instead of 34, private
+    bytes 20 instead of 39 (each measured twice, 38 s after starting). A `PYTHONDONTWRITEBYTECODE` environment
+    variable turns that off (Claude Code sets it in its own shells, so start the dock without it when measuring).
+  - Auto-start had been off since 2026-12-12 19:41: Windows has its own switch per program
+    (`...\Explorer\StartupApproved\Run`, an odd first byte means off), which leaves the Run entry in place but skips
+    it. Eight programs were switched off within 24 s, probably by hand in Settings, where the dock is listed as
+    "Python". The menu's **Start with Windows** now shows what Windows will really do, and ticking it clears that
+    switch (`autostart_blocked`, `unblock_autostart`).
 
 ## Ideas and open items
 

@@ -38,7 +38,7 @@ online.
   app or run an action (play/pause, next track, mute, screenshot, lock…).
 - **Touchpad edge slides**: slide along the top edge for volume, along the bottom edge for brightness.
 - **Jump to your last app** with a shortcut or a four-finger swipe, with a smooth fade.
-- Light: about 32 MB of memory and about 1% of one CPU core (see **Memory and battery**).
+- Light: about 15 MB of memory and about 1% of one CPU core (see **Memory and battery**).
 
 ## Install on your laptop
 
@@ -71,7 +71,7 @@ uses a plainer blur with smaller corners. Touchpad corner taps need a precision 
 |---|---|
 | Start (or restart) | Double-click **Start GlassDock.pyw** |
 | Stop, and bring back the Windows taskbar | Double-click **Stop GlassDock.cmd**, or right-click the dock, then **Quit dock** |
-| Start automatically when you sign in | Right-click the dock, then **Start with Windows** |
+| Start automatically when you sign in | Click the **gear**, then **Start with Windows**. In Windows' own start-up list (Settings → Apps → Startup) it's shown as "Python": leave that on |
 
 If the dock ever crashes or is force-closed, Windows brings its own taskbar back by itself.
 **Stop GlassDock.cmd** also works when the dock is frozen.
@@ -264,7 +264,7 @@ Measured on a 14" laptop with every feature on (December 2026):
 
 | | GlassDock | For comparison |
 |---|---|---|
-| **Memory** (what Task Manager shows) | **about 32 MB** | Explorer, which runs the Windows taskbar, uses about 320 MB (the taskbar is only part of that) |
+| **Memory** (what Task Manager shows) | **about 15 MB** | Explorer, which runs the Windows taskbar, uses about 320 MB (the taskbar is only part of that) |
 | **CPU** | **about 1% of one core** (0.8–1.5%), a fraction of a percent of the whole processor | |
 | **Battery** | no measurable difference | |
 
@@ -278,7 +278,7 @@ Why it's light:
 - Brightness from the touchpad slide uses a small helper that starts on the first slide and closes 30 seconds after
   the last one. Keep awake is one Windows call, not a running program.
 - Data counting adds a few numbers each second and saves once a minute.
-- No browser engine, no background service, no downloads. Python itself is about 4 MB of that 32 MB; the rest is
+- No browser engine, no background service, no downloads. Python with the dock's code is about 8 MB of those 15; the rest is
   icons, the glass and the dock's windows.
 
 ## Good to know

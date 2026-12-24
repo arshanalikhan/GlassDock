@@ -4,3 +4,4 @@ __pycache__/
 state.txt
 glassdock.log
 !docs/*.png
+rust/target/

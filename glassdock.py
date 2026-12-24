@@ -36,6 +36,9 @@ from ctypes import (POINTER, Structure, WINFUNCTYPE, byref, c_float, c_int, c_lo
 APP = 'GlassDock'
 VERSION = '1.0'
 SCRIPT = os.path.abspath(__file__)
+LAUNCHER = os.path.join(os.path.dirname(SCRIPT), 'Start GlassDock.pyw')   # starts from a compiled copy (see there)
+if not os.path.exists(LAUNCHER):
+    LAUNCHER = SCRIPT
 APP_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), APP)
 CONFIG_PATH = os.path.join(APP_DIR, 'config.json')
 LOG_PATH = os.path.join(APP_DIR, 'glassdock.log')
@@ -1055,15 +1058,17 @@ def rrect_path(x, y, w, h, r, path=None):
 
 
 class Img:
-    __slots__ = ('bmp', 'w', 'h')
+    """A GDI+ picture. buf: pixels it reads but doesn't own, kept alive as long as the picture (see pixels_to_img)."""
+    __slots__ = ('bmp', 'w', 'h', 'buf')
 
-    def __init__(self, bmp, w, h):
-        self.bmp, self.w, self.h = bmp, w, h
+    def __init__(self, bmp, w, h, buf=None):
+        self.bmp, self.w, self.h, self.buf = bmp, w, h, buf
 
     def free(self):
         if self.bmp:
             GdipDisposeImage(self.bmp)
             self.bmp = None
+        self.buf = None
 
 
 class Canvas:
@@ -1275,7 +1280,10 @@ def pixels_to_img(raw, w, h, premultiplied=None):
     dst = c_void_p()
     GdipCloneBitmapAreaI(0, 0, w, h, PIXEL_PARGB, src, byref(dst))
     GdipDisposeImage(src)
-    return Img(dst, w, h) if dst else None
+    # GDI+ copies the pixels only when it has to convert them. A picture that's premultiplied already goes on reading
+    # buf, so buf must live as long as the picture: without this, drawing it reads freed memory (it crashed that way
+    # on 2026-12-20, with AnyDesk's icon on the dock)
+    return Img(dst, w, h, buf if premultiplied else None) if dst else None
 
 
 def hbitmap_to_img(hbm):
@@ -1532,6 +1540,29 @@ def default_pins():
     return pins
 
 
+APPROVED_KEY = r'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+
+
+def autostart_blocked():
+    """True when the dock is switched off in Windows' own start-up list (Settings > Apps > Startup, or Task Manager),
+    where it's listed as "Python". The Run entry stays, but Windows skips it. An odd first byte means off."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY) as k:
+            v = winreg.QueryValueEx(k, APP)[0]
+        return bool(v) and bool(v[0] & 1)
+    except OSError:
+        return False
+
+
+def unblock_autostart():
+    """Switch the dock back on in Windows' own start-up list."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, APP, 0, winreg.REG_BINARY, bytes([2]) + bytes(11))
+    except OSError as e:
+        log("could not switch auto-start on in Windows' start-up list:", e)
+
+
 def set_autostart(enable):
     key = r'Software\Microsoft\Windows\CurrentVersion\Run'
     pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
@@ -1540,7 +1571,7 @@ def set_autostart(enable):
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
             if enable:
-                winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, '"%s" "%s"' % (pyw, SCRIPT))
+                winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, '"%s" "%s"' % (pyw, LAUNCHER))
             else:
                 try:
                     winreg.DeleteValue(k, APP)
@@ -2877,6 +2908,8 @@ class Dock:
             self.taskbar.engage()
         if self.cfg.get('start_with_windows'):
             set_autostart(True)
+            if autostart_blocked():
+                log("auto-start: the dock is switched off in Windows' start-up list (as \"Python\")")
         SetTimer(self.hwnd, T_TICK, 1000, None)
         SetTimer(self.hwnd, T_SEARCH, 60, None)
         if self.cfg.get('autohide'):
@@ -3914,7 +3947,8 @@ class Dock:
               checked=c.get('reserve_space'), enabled=not c.get('autohide'))
         m.add('Hide the Windows taskbar', lambda: self.toggle('hide_windows_taskbar'),
               checked=c.get('hide_windows_taskbar'))
-        m.add('Start with Windows', lambda: self.toggle('start_with_windows'), checked=c.get('start_with_windows'))
+        auto = bool(c.get('start_with_windows')) and not autostart_blocked()   # what Windows will really do
+        m.add('Start with Windows', lambda: self.set_start_with_windows(not auto), checked=auto)
         m.add('Edit settings file\u2026', lambda: shell_open('notepad.exe', '"%s"' % CONFIG_PATH))
         m.sep()
         m.add('Restart dock', self.restart)
@@ -3934,6 +3968,11 @@ class Dock:
 
     def toggle(self, key):
         self.set_opt(key, not self.cfg.get(key))
+
+    def set_start_with_windows(self, on):
+        if on:
+            unblock_autostart()
+        self.set_opt('start_with_windows', on)
 
     def pin(self, g):
         p = {'name': g.name}
@@ -3978,7 +4017,7 @@ class Dock:
 
     def restart(self):
         pyw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
-        subprocess.Popen([pyw if os.path.exists(pyw) else sys.executable, SCRIPT])
+        subprocess.Popen([pyw if os.path.exists(pyw) else sys.executable, LAUNCHER])
 
     def _cfg_mtime(self):
         try:
