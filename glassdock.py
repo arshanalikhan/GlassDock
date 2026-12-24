@@ -316,6 +316,20 @@ FindWindowExW = fn(user32, 'FindWindowExW', HWND, HWND, HWND, wt.LPCWSTR, wt.LPC
 GetWindowRect = fn(user32, 'GetWindowRect', BOOL, HWND, POINTER(wt.RECT))
 GetCursorPos = fn(user32, 'GetCursorPos', BOOL, POINTER(wt.POINT))
 GetAsyncKeyState = fn(user32, 'GetAsyncKeyState', ctypes.c_short, c_int)
+
+
+class LASTINPUTINFO(Structure):
+    _fields_ = [('cbSize', UINT), ('dwTime', DWORD)]
+
+
+GetLastInputInfo = fn(user32, 'GetLastInputInfo', BOOL, POINTER(LASTINPUTINFO))
+GetTickCount = fn(kernel32, 'GetTickCount', DWORD)
+
+
+def idle_ms():
+    """Milliseconds since the last mouse, touchpad or key input."""
+    i = LASTINPUTINFO(sizeof(LASTINPUTINFO), 0)
+    return (GetTickCount() - i.dwTime) & 0xFFFFFFFF if GetLastInputInfo(byref(i)) else 0
 SetCapture = fn(user32, 'SetCapture', HWND, HWND)
 ReleaseCapture = fn(user32, 'ReleaseCapture', BOOL)
 TrackMouseEvent = fn(user32, 'TrackMouseEvent', BOOL, POINTER(TRACKMOUSEEVENT))
@@ -535,6 +549,7 @@ HSHELL_RUDEAPPACTIVATED = 0x8004
 HSHELL_FLASH = 0x8006
 
 EVENT_OBJECT_SHOW = 0x8002
+EVENT_SYSTEM_FOREGROUND = 0x0003
 
 PIXEL_PARGB = 0x000E200B
 PIXEL_ARGB = 0x0026200A
@@ -1892,17 +1907,12 @@ if wlanapi:
 
 class SysInfo:
     def __init__(self):
-        self.wlan = None
-        if wlanapi:
-            h, v = HANDLE(), DWORD()
-            if WlanOpenHandle(2, None, byref(v), byref(h)) == 0:
-                self.wlan = h
-        self.nlm = self._create(CLSID_NetworkListManager, IID_INetworkListManager)
         self.audio = self._create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator)
-        self.net = 'offline'      # wifi | ethernet | offline
-        self.ssid = ''
-        self.signal = None        # 0..100 or None if unknown
-        self.internet = False
+        # net: wifi | ethernet | offline; signal: 0..100 or None if unknown; net_name: as Windows lists the network
+        self._network = ('offline', '', None, False, '')
+        self.net, self.ssid, self.signal, self.internet, self.net_name = self._network
+        self._net_ask, self._net_first = threading.Event(), threading.Event()
+        threading.Thread(target=self._watch_network, name='network', daemon=True).start()
         self.volume = None        # 0..1, None = no device
         self.muted = False
         self.battery = None       # (percent, charging, saver) or None
@@ -1999,7 +2009,8 @@ class SysInfo:
     def poll_all(self):
         self.poll_clock()
         self.poll_volume()
-        self.poll_network()
+        self._net_first.wait(0.7)      # the first answer about the network usually comes at once
+        self.take_network()
         self.poll_battery()
 
     def poll_clock(self):
@@ -2115,7 +2126,35 @@ class SysInfo:
             com_release(enum)
         return ''
 
+    def _watch_network(self):
+        """Which network you're on, asked on a thread: Windows can take long to answer (once over 20 s, with the Wi-Fi
+        driver busy), and the dock used to stand still while it waited."""
+        CoInitializeEx(None, 0)
+        self.wlan = None
+        if wlanapi:
+            h, v = HANDLE(), DWORD()
+            if WlanOpenHandle(2, None, byref(v), byref(h)) == 0:
+                self.wlan = h
+        self.nlm = self._create(CLSID_NetworkListManager, IID_INetworkListManager)
+        while True:
+            try:
+                self._network = self._read_network()
+            except Exception:
+                log('network check failed:', traceback.format_exc())
+                time.sleep(60)
+            self._net_first.set()
+            self._net_ask.wait()
+            self._net_ask.clear()
+
     def poll_network(self):
+        """Show the latest answer about the network, and ask for a new one."""
+        self._net_ask.set()
+        self.take_network()
+
+    def take_network(self):
+        self.net, self.ssid, self.signal, self.internet, self.net_name = self._network
+
+    def _read_network(self):
         internet = False
         if self.nlm:
             conn = c_int()
@@ -2129,16 +2168,10 @@ class SysInfo:
                 connected = False
         else:
             connected = True
-        self.internet = internet
-        self.net_name = self._network_name()
-        wifi = self._wifi()
+        name, wifi = self._network_name(), self._wifi()
         if wifi is not None:
-            self.net = 'wifi'
-            self.ssid, self.signal = wifi
-        elif internet or connected:
-            self.net, self.ssid, self.signal = 'ethernet', '', None
-        else:
-            self.net, self.ssid, self.signal = 'offline', '', None
+            return ('wifi',) + tuple(wifi) + (internet, name)
+        return 'ethernet' if internet or connected else 'offline', '', None, internet, name
 
     def _wifi(self):
         if not self.wlan:
@@ -2912,8 +2945,11 @@ class Dock:
                 log("auto-start: the dock is switched off in Windows' start-up list (as \"Python\")")
         SetTimer(self.hwnd, T_TICK, 1000, None)
         SetTimer(self.hwnd, T_SEARCH, 60, None)
+        self._came_forward_cb = WINEVENTPROC(self.came_forward)
+        self.foreground_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                                               self._came_forward_cb, 0, 0, 2)   # WINEVENT_SKIPOWNPROCESS
         if self.cfg.get('autohide'):
-            SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
+            self.start_autohide()
         log('GlassDock started; %d apps on the dock' % len(self.group_list))
 
     def run(self):
@@ -3659,7 +3695,7 @@ class Dock:
         wins = [h for h in g.windows if IsWindow(h)]
         if len(wins) > 1:
             for h in wins[:15]:
-                title = window_text(h) or g.name
+                title = (window_text(h) or g.name).replace('&', '&&')
                 m.add((title[:60] + '\u2026') if len(title) > 60 else title, lambda h=h: self.activate(h))
             m.sep()
         m.add('New window' if wins else 'Open', lambda: self.launch(g))
@@ -3716,7 +3752,7 @@ class Dock:
 
     def clock_menu(self):
         m = Menu()
-        m.add('Calendar & notifications', lambda: press_keys(VK_LWIN, ord('N')))
+        m.add('Calendar && notifications', lambda: press_keys(VK_LWIN, ord('N')))
         m.add('Adjust date and time', lambda: shell_open('ms-settings:dateandtime'))
         m.add('Notification settings', lambda: shell_open('ms-settings:notifications'))
         m.sep()
@@ -3781,9 +3817,8 @@ class Dock:
             return None, None
         if g.aumid:
             return g.name, 'shell:AppsFolder\\' + g.aumid
-        if g.key.startswith('pin:') and ':' in g.key:
-            return g.name, 'shell:AppsFolder\\' + g.key.split(':', 1)[1]
-        return (g.name, g.exe) if g.exe else (None, None)
+        target = (g.pin or {}).get('path') or g.exe
+        return (g.name, target) if target else (None, None)
 
     def corners_menu(self, m):
         self.refresh_start_apps()
@@ -4005,7 +4040,7 @@ class Dock:
             self.cfg = self.taskbar.cfg
         set_autostart(bool(self.cfg.get('start_with_windows')))
         if self.cfg.get('autohide'):
-            SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
+            self.start_autohide()
         else:
             KillTimer(self.hwnd, T_AUTOHIDE)
             self.hide_target = 0.0
@@ -4524,7 +4559,8 @@ class Dock:
         self.tick_n += 1
         before = self.sys.snapshot()
         self.sys.poll_clock()
-        self.sys.poll_volume()
+        if not self.hidden():
+            self.sys.poll_volume()
         self.sys.poll_speed()
         if self.cfg.get('show_cpu_ram', True):
             self.sys.poll_load()
@@ -4534,6 +4570,8 @@ class Dock:
         self.usage.add(net, *getattr(si, 'delta', (0, 0)))
         if self.tick_n % 4 == 1:
             self.sys.poll_network()
+        else:
+            self.sys.take_network()
         if self.tick_n % 10 == 1:
             self.sys.poll_battery()
         if self.tick_n % 3 == 0:
@@ -4552,8 +4590,7 @@ class Dock:
     def status_changed(self):
         if self.status_signature() != self.status_sig:
             self.relayout()
-        elif not self.hidden():
-            # (while it's out of sight there's nothing to redraw; sliding back up draws every frame anyway)
+        else:
             self.request_render()
         if self.panel.visible and not self.panel.drag:
             self.panel.render()
@@ -4592,15 +4629,31 @@ class Dock:
             ShowWindow(self.hwnd, SW_HIDE)
             ShowWindow(self.body, SW_HIDE)
         else:
+            self.sys.poll_volume()
             self.place()
             ShowWindow(self.body, SW_SHOWNOACTIVATE)
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
             SetWindowPos(self.body, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
             self.render()
 
+    def start_autohide(self):
+        self.autohide_ms = 100
+        SetTimer(self.hwnd, T_AUTOHIDE, 100, None)
+
+    def come_up(self):
+        """Slide back up. The volume isn't read while the dock is out of sight, so read it now."""
+        if self.hide_target != 0.0:
+            self.hide_target = 0.0
+            self.sys.poll_volume()
+            self.start_anim()
+
     def on_autohide_timer(self):
         if not self.cfg.get('autohide'):
             return
+        ms = 250 if idle_ms() > 1000 else 100     # look at the mouse less often while nobody is using the PC
+        if ms != self.autohide_ms:
+            self.autohide_ms = ms
+            SetTimer(self.hwnd, T_AUTOHIDE, ms, None)
         x, y = cursor_pos()
         m = self.mon
         s = self.scale
@@ -4613,9 +4666,7 @@ class Dock:
                 or self.shift_target != 0.0)
         if near or over or not self.active_window_needs_space():
             self.hide_since = time.time()
-            if self.hide_target != 0.0:
-                self.hide_target = 0.0
-                self.start_anim()
+            self.come_up()
         elif time.time() - self.hide_since > 0.7 and self.hide_target != hidden_h:
             self.hide_target = hidden_h
             self.start_anim()
@@ -4634,13 +4685,25 @@ class Dock:
         top = m.bottom - self.margin_px - self.body_h
         return r.bottom > top and r.top < m.bottom and r.right > self.bx and r.left < self.bx + self.body_w
 
+    def came_forward(self, hook, event, hwnd, id_object, id_child, thread, ms):
+        """Another window came to the front. If it's one of Windows' panels, watch it until it's gone."""
+        try:
+            if hwnd and class_name(hwnd) == 'Windows.UI.Core.CoreWindow':
+                SetTimer(self.hwnd, T_SEARCH, 60, None)
+                PostMessageW(self.hwnd, WM_TIMER, T_SEARCH, 0)
+        except Exception:
+            pass
+
     def watch_search(self):
         """When Windows Search is open, slide the dock left and sit the Search panel beside it, so Windows'
         search box (bottom-left of that panel) lines up next to the dock instead of covering it."""
         fg = GetForegroundWindow()
+        panel = fg and class_name(fg) == 'Windows.UI.Core.CoreWindow'
+        if not panel and self.shift_target == 0.0 and self.foreground_hook:
+            KillTimer(self.hwnd, T_SEARCH)      # came_forward starts it again
+            return
         # a closed Search panel can stay "foreground" while hidden, so it must also be visible and not cloaked
-        search = (fg and class_name(fg) == 'Windows.UI.Core.CoreWindow' and window_text(fg) == 'Search'
-                  and IsWindowVisible(fg) and not is_cloaked(fg))
+        search = panel and window_text(fg) == 'Search' and IsWindowVisible(fg) and not is_cloaked(fg)
         if search:
             # Windows 11's Start menu is the same SearchHost window, also titled "Search". Only real Search
             # reaches the bottom of the screen (its search box sits there). Start stays centred and the dock stays put.
@@ -4661,7 +4724,7 @@ class Dock:
             if target != self.shift_target:
                 log('search open: dock slides left by %d px' % -target)
                 self.shift_target = float(target)
-                self.hide_target = 0.0
+                self.come_up()
                 self.preview.hide()
                 self.panel.hide()
                 self.start_anim()
@@ -4920,7 +4983,9 @@ class Dock:
             self.on_timer(wp)
             return 0
         if msg == WM_APP_RENDER:
-            if self.pending_render:
+            if self.hidden():
+                self.pending_render = False   # out of sight: sliding back up draws every frame anyway
+            elif self.pending_render:
                 self.render()
             return 0
         if msg == self.WM_SHELLHOOK:
